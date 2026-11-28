@@ -1,5 +1,7 @@
 """Volatile, sampled aggregate session statistics; no tracking or identity data."""
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from uuid import uuid4
 from situational_awareness import evaluated_labels, VEHICLES
 from perception_fusion import valid_detection
 
@@ -56,6 +58,9 @@ def review_candidates(result,profile):
 class SessionCounter:
     def __init__(self):
         self.active=False
+        self.session_id=None
+        self.started_wall=None
+        self.ended_wall=None
         self.attempt=None
         self.started=None
         self.ended=None
@@ -72,6 +77,7 @@ class SessionCounter:
             self.active=False
             self.ended=max(self.started,now)
             self.reason=reason
+            self.ended_wall=datetime.now(timezone.utc)
 
     def update(self,now,live,attempt,result,profile,stream_open=True):
         """Start on first fresh video; end on reader loss or attempt change.
@@ -82,6 +88,9 @@ class SessionCounter:
             self.finish(now,'Stream ended or reader restarted')
         if live and stream_open and not self.active:
             self.active=True
+            self.session_id=uuid4().hex
+            self.started_wall=datetime.now(timezone.utc)
+            self.ended_wall=None
             self.attempt=attempt
             self.started=now
             self.ended=None
