@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 from integrated_feed import WIDTH, HEIGHT
 
 ROOT = Path(__file__).resolve().parent
-ROAD_CLASSES = {'person', 'bicycle', 'car', 'motorcycle', 'bus', 'truck', 'train', 'boat', 'airplane'}
+from perception_profiles import ROAD_CLASSES, WORLD_PROFILE, WORLD_MODEL, WORLD_PROMPTS, class_ids, model_for_profile, fps_for_profile
 
 @dataclass(frozen=True)
 class Settings:
@@ -52,7 +52,7 @@ def annotate(frame, detections):
         x1,y1,x2,y2 = (round(v) for v in d.box)
         x1,x2 = max(0,min(WIDTH-1,x1)),max(0,min(WIDTH-1,x2))
         y1,y2 = max(0,min(HEIGHT-1,y1)),max(0,min(HEIGHT-1,y2))
-        color = '#54e6a6' if d.label == 'person' else '#65baff' if d.label in ROAD_CLASSES else '#f4bc71'
+        color = '#54e6a6' if d.label == 'person' else '#65baff' if d.label in ROAD_CLASSES else '#ff826e' if d.label in ('fire','smoke','road debris','fallen tree','flooded road') else '#f4bc71'
         draw.rectangle((x1,y1,x2,y2), outline=color, width=3)
         label = f'{d.label} {d.confidence:.0%}'
         left,top,right,bottom = draw.textbbox((0,0),label,font=font)
@@ -74,14 +74,19 @@ class YoloBackend:
         self.device = 0 if cuda and config.device != 'CPU' else 'cpu'
         self.description = ('CUDA: '+torch.cuda.get_device_name(0)) if self.device == 0 else 'CPU (no CUDA acceleration)'
         # Only official model names exposed in the UI. Local weights are preferred.
-        local = ROOT / config.model
-        self.model = YOLO(str(local) if local.is_file() else config.model)
-        names = self.model.names
-        names = names if isinstance(names,dict) else dict(enumerate(names))
-        wanted = {'person'} if config.category == 'People only' else ROAD_CLASSES
-        self.classes = None if config.category == 'All COCO objects' else [int(i) for i,n in names.items() if n in wanted]
-        if self.classes == []:
-            raise RuntimeError('Model does not contain requested classes.')
+        model_name = model_for_profile(config.model, config.category)
+        local = ROOT / model_name
+        source = str(local) if local.is_file() else model_name
+        self.experimental = config.category == WORLD_PROFILE
+        if self.experimental:
+            from ultralytics import YOLOWorld
+            self.model = YOLOWorld(source)
+            self.model.set_classes(list(WORLD_PROMPTS))
+            self.classes = None
+        else:
+            self.model = YOLO(source)
+            self.classes = class_ids(self.model.names, config.category)
+        self.description += ' | Experimental World' if self.experimental else ''
 
     def predict(self, frame):
         import numpy as np
@@ -96,7 +101,7 @@ class YoloBackend:
         actual = str(self.model.predictor.device)
         if self.device == 0 and not actual.startswith('cuda'):
             raise RuntimeError(f'Requested CUDA but active predictor is {actual}')
-        self.description = f'{actual} | {"FP16" if self.cfg.half and self.device == 0 else "FP32"}'
+        self.description = f'{actual} | {"FP16" if self.cfg.half and self.device == 0 else "FP32"}' + (' | Experimental World' if self.experimental else '')
         if r.boxes is None: return ()
         boxes = r.boxes.xyxy.detach().cpu().tolist()
         scores = r.boxes.conf.detach().cpu().tolist()
@@ -142,7 +147,7 @@ class Detector:
                     self.stop_event.wait(.08); continue
                 if frame.sequence==last or now<next_run:
                     self.stop_event.wait(.015); continue
-                last=frame.sequence; next_run=now+1/max(1,config.max_fps)
+                last=frame.sequence; next_run=now+1/max(1,fps_for_profile(config.max_fps, config.category))
                 started=time.perf_counter()
                 detections=tuple(backend.predict(frame))
                 image=annotate(frame,detections)

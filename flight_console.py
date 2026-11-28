@@ -9,6 +9,7 @@ from PIL import Image, ImageTk
 from integrated_feed import Feed, WIDTH, HEIGHT, URL, DIAGNOSTIC_FILE
 from integrated_server import Server, listening, local_ips
 from integrated_detection import Detector, Settings, counts, ROAD_CLASSES
+from perception_profiles import PROFILE_OPTIONS, WORLD_PROFILE, WORLD_MODEL, model_for_profile
 
 BG='#101720'; PANEL='#1a2532'; LINE='#344456'; FG='#e9eff6'; MUTED='#a0afbf'; ACCENT='#59d7b0'; WARN='#ffc582'
 
@@ -24,7 +25,7 @@ class Console:
         self.closed=False; self.port=False; self.last_check=-10; self.check_busy=False
         self.full=False; self.photo=None; self.render_key=None; self.displayed=None; self.frozen=None
         self.last_logs=None; self.last_table=None; self.last_log_time=0; self.last_ai_error=None
-        root.title('Flight Monitor | Integrated Operations Console'); root.configure(bg=BG)
+        root.title('AstraSentinel | Operations Console'); root.configure(bg=BG)
         root.geometry(f'{min(1420,root.winfo_screenwidth()-50)}x{min(850,root.winfo_screenheight()-90)}')
         root.minsize(980,620); root.protocol('WM_DELETE_WINDOW',self.close)
         root.bind('<F11>', self.fullscreen); root.bind('<Escape>',self.exit_fullscreen)
@@ -34,7 +35,7 @@ class Console:
         style.configure('Treeview',background=BG,fieldbackground=BG,foreground=FG,rowheight=23)
         style.configure('Treeview.Heading',background=LINE,foreground=FG)
         head=tk.Frame(root,bg=BG); head.pack(fill='x',padx=18,pady=(12,10))
-        self.label(head,'FLIGHT MONITOR',22,FG,True).pack(side='left')
+        self.label(head,'ASTRASENTINEL',22,FG,True).pack(side='left')
         self.label(head,'  /  OPERATIONS CONSOLE',10).pack(side='left')
         self.badge=self.label(head,'IDLE',12,ACCENT,True); self.badge.pack(side='right')
         body=tk.Frame(root,bg=BG); body.pack(fill='both',expand=True,padx=18,pady=(0,8))
@@ -77,7 +78,8 @@ class Console:
         self.section(right,'03  /  AI PERCEPTION')
         self.model=tk.StringVar(value='yolo11s.pt'); self.device=tk.StringVar(value='CUDA GPU'); self.category=tk.StringVar(value='People + vehicles')
         self.imgsz=tk.StringVar(value='960'); self.conf=tk.StringVar(value='0.30'); self.fps=tk.StringVar(value='30'); self.precision=tk.StringVar(value='FP32')
-        self.fields=[self.combo(right,'MODEL',self.model,['yolo11s.pt','yolo11n.pt','yolo11m.pt','yolov8n.pt']),self.combo(right,'COMPUTE',self.device,['CUDA GPU','Auto','CPU']),self.combo(right,'CLASSES',self.category,['People + vehicles','People only','All COCO objects'])]
+        self.fields=[self.combo(right,'MODEL',self.model,['yolo11s.pt','yolo11n.pt','yolo11m.pt','yolov8n.pt']),self.combo(right,'COMPUTE',self.device,['CUDA GPU','Auto','CPU']),self.combo(right,'CLASSES',self.category,PROFILE_OPTIONS)]
+        self.category.trace_add('write', self.sync_profile)
         pair=tk.Frame(right,bg=PANEL); pair.pack(fill='x',padx=6)
         a=tk.Frame(pair,bg=PANEL); a.pack(side='left',fill='x',expand=True); b=tk.Frame(pair,bg=PANEL); b.pack(side='left',fill='x',expand=True)
         self.fields.extend([self.combo(a,'SIZE',self.imgsz,['640','960','1280'],width=6),self.combo(b,'FPS CAP',self.fps,['5','10','15','30'],width=6),self.combo(a,'CONFIDENCE',self.conf,['0.15','0.20','0.25','0.30','0.35','0.50','0.65'],width=6),self.combo(b,'PRECISION',self.precision,['FP32','FP16'],width=6)])
@@ -112,6 +114,10 @@ class Console:
     def on_stop_server(self): self.disconnect(); self.server.stop(); self.last_check=-10
     def connect(self): self.frozen=None; self.feed.start(URL,self.mode.get()=='Low latency')
     def disconnect(self): self.frozen=None; self.detector.stop(); self.feed.stop()
+    def sync_profile(self,*_):
+        self.model.set(model_for_profile(self.model.get(), self.category.get()))
+        if self.category.get()==WORLD_PROFILE:
+            self.imgsz.set('640'); self.fps.set('5'); self.precision.set('FP32')
     def start_ai(self):
         if self.precision.get()=='FP16' and self.device.get()=='CPU': messagebox.showwarning('Precision','FP16 requires CUDA. Select FP32 for CPU.'); return
         self.frozen=None; self.view.set('AI overlay'); self.last_ai_error=None
@@ -150,7 +156,8 @@ class Console:
         self.start_server.config(state='disabled' if owned or self.port else 'normal'); self.stop_server.config(state='normal' if owned else 'disabled')
         self.connect_btn.config(state='disabled' if reader else 'normal'); self.disconnect_btn.config(state='normal' if reader else 'disabled')
         self.ai_start.config(state='disabled' if active else 'normal'); self.ai_stop.config(state='normal' if active else 'disabled')
-        for field in self.fields: field.config(state='disabled' if active else 'readonly')
+        for i,field in enumerate(self.fields):
+            field.config(state='disabled' if active or (i==0 and self.category.get()==WORLD_PROFILE) else 'readonly')
         self.badge.config(text='LIVE' if live else status.upper(),fg=ACCENT if live else WARN)
         self.ai_status.config(text=ai,fg=WARN if ai.startswith('Error') else ACCENT); self.ai_device.config(text='Device: '+dev)
         if ai.startswith('Error') and self.last_ai_error!=ai: self.last_ai_error=ai; self.server.log('AI '+ai)
