@@ -27,14 +27,7 @@ class Summary:
     hazard_note: str
 
 
-def summarize(result, profile):
-    """Summarize only classes actually evaluated on this frame.
-
-    Counts describe candidate boxes, not unique vehicles or verified events.
-    None means not evaluated. No absence of hazards is inferred from zero.
-    """
-    if result is None:
-        return None
+def evaluated_labels(result, profile):
     engines=tuple(name for name,_ in result.model_times)
     covered=set()
     if 'COCO' in engines:
@@ -42,9 +35,17 @@ def summarize(result, profile):
         if primary in PROFILES:
             wanted=PROFILES[primary]
             # For All COCO, these are the relevant classes known to be present.
-            covered.update((VEHICLES|INFRA)-{'auto rickshaw','van','ambulance','fire engine','traffic cone','road barricade'} if wanted is None else wanted)
+            covered.update((VEHICLES|INFRA|{'person'})-{'auto rickshaw','van','ambulance','fire engine','traffic cone','road barricade'} if wanted is None else wanted)
     if 'World' in engines and profile in (WORLD_PROFILE,FUSION_PROFILE):
         covered.update(WORLD_NAMES)
+    return engines,covered
+
+
+def summarize(result, profile):
+    """Frame-local candidate counts; None means not evaluated."""
+    if result is None:
+        return None
+    engines,covered=evaluated_labels(result,profile)
     counts=Counter(d.label for d in result.detections
                    if d.source in engines and d.label in covered and valid_detection(d))
     groups=[]

@@ -11,6 +11,7 @@ from integrated_server import Server, listening, local_ips
 from integrated_detection import Detector, Settings, counts, ROAD_CLASSES
 from perception_profiles import PROFILE_OPTIONS, WORLD_PROFILE, FUSION_PROFILE, WORLD_MODEL, model_for_profile
 from awareness_panel import AwarenessPanel
+from session_counter import SessionCounter
 
 BG='#101720'; PANEL='#1a2532'; LINE='#344456'; FG='#e9eff6'; MUTED='#a0afbf'; ACCENT='#59d7b0'; WARN='#ffc582'
 
@@ -27,6 +28,7 @@ class Console:
         self.full=False; self.photo=None; self.render_key=None; self.displayed=None; self.frozen=None
         self.last_logs=None; self.last_table=None; self.last_log_time=0; self.last_ai_error=None
         self.awareness=None
+        self.session=SessionCounter()
         root.title('AstraSentinel | Operations Console'); root.configure(bg=BG)
         root.geometry(f'{min(1420,root.winfo_screenwidth()-50)}x{min(850,root.winfo_screenheight()-90)}')
         root.minsize(980,620); root.protocol('WM_DELETE_WINDOW',self.close)
@@ -124,7 +126,9 @@ class Console:
     def on_server(self): self.server.start(); self.last_check=-10
     def on_stop_server(self): self.disconnect(); self.server.stop(); self.last_check=-10
     def connect(self): self.frozen=None; self.feed.start(URL,self.mode.get()=='Low latency')
-    def disconnect(self): self.frozen=None; self.detector.stop(); self.feed.stop()
+    def disconnect(self):
+        self.session.finish(time.monotonic(),'Disconnected by operator')
+        self.frozen=None; self.detector.stop(); self.feed.stop()
     def sync_profile(self,*_):
         self.model.set(model_for_profile(self.model.get(), self.category.get()))
         if self.category.get()==WORLD_PROFILE:
@@ -175,6 +179,8 @@ class Console:
         self.ai_status.config(text=ai,fg=WARN if ai.startswith('Error') else ACCENT); self.ai_device.config(text='Device: '+dev)
         if ai.startswith('Error') and self.last_ai_error!=ai: self.last_ai_error=ai; self.server.log('AI '+ai)
         valid=valid_result(raw,result,now)
+        self.session.update(now,live,attempt,result if valid and ai=='Detecting' else None,
+                            self.category.get(),stream_open=status=='Live')
         if self.frozen: item=self.frozen
         elif self.view.get()=='AI overlay' and valid: item=(('ai',result.attempt,result.sequence),result.image,result.received,result)
         elif live:
@@ -194,6 +200,7 @@ class Console:
         if self.awareness is not None:
             self.awareness.update(shown_result if valid and shown_result is result else None,
                                   self.category.get(),live,bool(self.frozen),self.view.get()=='AI overlay')
+            self.awareness.update_session(self.session.report(now))
         self.view_note.config(text='FROZEN' if self.frozen else 'AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg=WARN if self.frozen else ACCENT)
         self.freeze_btn.config(text='Resume live' if self.frozen else 'Freeze displayed frame',state='normal' if item else 'disabled')
         self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+('  |  AI pending — showing raw feed' if live and self.view.get()=='AI overlay' and not valid and not self.frozen else ''),wraplength=max(200,size[0]))
@@ -220,6 +227,7 @@ class Console:
                 self.last_logs=entries; self.log_text.config(state='normal'); self.log_text.delete('1.0','end'); self.log_text.insert('end','\n'.join(f'{t}  {m}' for t,m in entries)); self.log_text.see('end'); self.log_text.config(state='disabled')
         self.root.after(30,self.tick)
     def close(self):
+        self.session.finish(time.monotonic(),'Console closed')
         self.closed=True; self.close_awareness(); self.detector.stop(); self.feed.stop(); self.root.withdraw()
         # Only owned server is stopped. Do not block Tk during process cleanup.
         def cleanup():

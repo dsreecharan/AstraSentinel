@@ -15,8 +15,8 @@ class AwarenessPanel:
         self.window=tk.Toplevel(root)
         self.window.title('AstraSentinel | MK-III Environmental Observations')
         self.window.configure(bg=BG)
-        self.window.geometry('510x440')
-        self.window.minsize(420,390)
+        self.window.geometry('560x650')
+        self.window.minsize(480,590)
         self.window.protocol('WM_DELETE_WINDOW',on_close)
         self.last_key=None
         self.label(self.window,'ASTRASENTINEL / MK-III',18,ACCENT).pack(anchor='w',padx=14,pady=(12,4))
@@ -36,6 +36,12 @@ class AwarenessPanel:
         self.note=self.label(self.window,'Frame-level model candidates only; no incident determination.',10,WARN)
         self.note.configure(wraplength=450)
         self.note.pack(fill='x',padx=14,pady=8)
+        session=tk.Frame(self.window,bg=PANEL)
+        session.pack(fill='x',padx=14,pady=(0,8))
+        self.session_text=self.label(session,'SESSION TOTALS | Waiting for fresh video',10,FG)
+        self.session_text.configure(wraplength=460)
+        self.session_text.pack(fill='x',padx=10,pady=8)
+        tk.Button(session,text='Copy session summary',command=self.copy_session,bg='#344456',fg=FG,relief='flat').pack(anchor='w',padx=10,pady=(0,8))
 
     @staticmethod
     def label(parent,text,size,color):
@@ -56,6 +62,14 @@ class AwarenessPanel:
             labels=', '.join(f'{n} {label}' for label,n in group.labels) if group else ''
             detail.configure(text=(group.coverage if group else 'Not evaluated')+(' | '+labels if labels else ''))
         self.note.configure(text=(summary.hazard_note if summary else status)+'\nCounts are candidate boxes, not unique objects.')
+
+    def update_session(self,text):
+        if self.session_text.cget('text')!=text:
+            self.session_text.configure(text=text)
+
+    def copy_session(self):
+        self.window.clipboard_clear()
+        self.window.clipboard_append(self.session_text.cget('text'))
 
     def close(self):
         self.window.destroy()
