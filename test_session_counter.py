@@ -77,3 +77,35 @@ class SessionCounterTest(unittest.TestCase):
         self.tick(1,sample(1),profile='Infrastructure only')
         self.assertIn('Humans: not evaluated',self.s.report(2))
         self.assertIn('Road vehicles: not evaluated',self.s.report(2))
+
+    def test_review_count_error(self):
+        r=sample(1,labels=('person','person','car'))
+        self.tick(1,r)
+        self.assertTrue(self.s.review(r,FUSION_PROFILE,people=3,vehicles=2))
+        self.assertIn('33.3%',self.s.people_review.report())
+        self.assertIn('50.0%',self.s.vehicle_review.report())
+        self.assertFalse(self.s.review(r,FUSION_PROFILE,people=3,vehicles=2))
+        self.assertEqual(self.s.people_review.frames,1)
+
+    def test_zero_reference_and_unreviewed(self):
+        self.assertIn('N/A',self.s.people_review.report())
+        r=sample(1)
+        self.tick(1,r)
+        self.s.review(r,FUSION_PROFILE,people=0)
+        self.assertIn('zero reference total',self.s.people_review.report())
+        self.assertIn('MAE 1.00',self.s.people_review.report())
+
+    def test_review_coverage_and_reset(self):
+        r=sample(1)
+        self.tick(1,r,profile='People only')
+        self.assertFalse(self.s.review(r,'People only',vehicles=1))
+        self.assertTrue(self.s.review(r,'People only',people=1))
+        self.tick(2,live=False,open=False)
+        self.assertFalse(self.s.review(r,'People only',people=1))
+        self.tick(3,sample(3,attempt=2),attempt=2)
+        self.assertEqual(self.s.people_review.frames,0)
+
+    def test_partial_coverage_report(self):
+        self.tick(1,sample(1))
+        self.assertEqual(self.s.vehicles.partial,1)
+        self.assertIn('Partial vocabulary: 1/1',self.s.report(2))

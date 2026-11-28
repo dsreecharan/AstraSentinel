@@ -3,7 +3,7 @@ import ipaddress
 import time
 import threading
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 from pathlib import Path
 from PIL import Image, ImageTk
 from integrated_feed import Feed, WIDTH, HEIGHT, URL, DIAGNOSTIC_FILE
@@ -11,7 +11,7 @@ from integrated_server import Server, listening, local_ips
 from integrated_detection import Detector, Settings, counts, ROAD_CLASSES
 from perception_profiles import PROFILE_OPTIONS, WORLD_PROFILE, FUSION_PROFILE, WORLD_MODEL, model_for_profile
 from awareness_panel import AwarenessPanel
-from session_counter import SessionCounter
+from session_counter import SessionCounter, review_candidates
 
 BG='#101720'; PANEL='#1a2532'; LINE='#344456'; FG='#e9eff6'; MUTED='#a0afbf'; ACCENT='#59d7b0'; WARN='#ffc582'
 
@@ -107,9 +107,33 @@ class Console:
         self.label(p,label,8,MUTED,True).pack(anchor='w',padx=12,pady=(5,2)); c=ttk.Combobox(p,textvariable=var,values=values,state='normal' if editable else 'readonly',width=width); c.pack(fill='x',padx=12); return c
     def open_awareness(self):
         if self.awareness is None:
-            self.awareness=AwarenessPanel(self.root,self.close_awareness)
+            self.awareness=AwarenessPanel(self.root,self.close_awareness,self.review_counts)
         else:
             self.awareness.window.lift()
+    def review_counts(self):
+        # Optional aggregate reference counts only; no image or identity records.
+        parent=self.awareness.window if self.awareness else self.root
+        item=self.frozen
+        if not self.session.active or not item or item[3] is None:
+            messagebox.showinfo('Count review','Freeze a displayed AI frame during an active session first.',parent=parent)
+            return
+        result=item[3]; profile=self.category.get(); started=self.session.started
+        if result.attempt!=self.session.attempt or result.received<started-1:
+            messagebox.showinfo('Count review','Select a frame from the current session.',parent=parent)
+            return
+        p,v=review_candidates(result,profile)
+        people=vehicles=None
+        if p is not None and result.sequence>self.session.people_review.last_sequence:
+            people=simpledialog.askinteger('Reference count','Count all visible people in this frozen frame manually, including missed detections. Cancel to skip.',minvalue=0,parent=parent)
+        if v is not None and result.sequence>self.session.vehicle_review.last_sequence:
+            vehicles=simpledialog.askinteger('Reference count','Count visible cars, motorcycles, buses, trucks and bicycles in this same frame. Count each once. Cancel to skip.',minvalue=0,parent=parent)
+        if self.session.started!=started or not self.session.active or self.frozen is not item:
+            messagebox.showinfo('Count review','Session or frozen frame changed; review discarded.',parent=parent)
+            return
+        if self.session.review(result,profile,people,vehicles):
+            messagebox.showinfo('Count review','Aggregate reference recorded. See reviewed count error in session summary.',parent=parent)
+        else:
+            messagebox.showinfo('Count review','No new reference recorded. Category may be unavailable, already reviewed, or skipped.',parent=parent)
     def close_awareness(self):
         if self.awareness is not None:
             self.awareness.close(); self.awareness=None

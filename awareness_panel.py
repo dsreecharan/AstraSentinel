@@ -11,12 +11,12 @@ WARN='#ffc582'
 
 
 class AwarenessPanel:
-    def __init__(self,root,on_close):
+    def __init__(self,root,on_close,on_review=None):
         self.window=tk.Toplevel(root)
         self.window.title('AstraSentinel | MK-III Environmental Observations')
         self.window.configure(bg=BG)
-        self.window.geometry('560x650')
-        self.window.minsize(480,590)
+        self.window.geometry('620x760')
+        self.window.minsize(480,640)
         self.window.protocol('WM_DELETE_WINDOW',on_close)
         self.last_key=None
         self.label(self.window,'ASTRASENTINEL / MK-III',18,ACCENT).pack(anchor='w',padx=14,pady=(12,4))
@@ -39,9 +39,12 @@ class AwarenessPanel:
         session=tk.Frame(self.window,bg=PANEL)
         session.pack(fill='x',padx=14,pady=(0,8))
         self.session_text=self.label(session,'SESSION TOTALS | Waiting for fresh video',10,FG)
-        self.session_text.configure(wraplength=460)
+        self.session_text.configure(wraplength=550)
         self.session_text.pack(fill='x',padx=10,pady=8)
-        tk.Button(session,text='Copy session summary',command=self.copy_session,bg='#344456',fg=FG,relief='flat').pack(anchor='w',padx=10,pady=(0,8))
+        buttons=tk.Frame(session,bg=PANEL); buttons.pack(fill='x',padx=10,pady=(0,8))
+        tk.Button(buttons,text='Copy session summary',command=self.copy_session,bg='#344456',fg=FG,relief='flat').pack(side='left')
+        if on_review is not None:
+            tk.Button(buttons,text='Review frozen counts',command=on_review,bg='#344456',fg=FG,relief='flat').pack(side='left',padx=6)
 
     @staticmethod
     def label(parent,text,size,color):
