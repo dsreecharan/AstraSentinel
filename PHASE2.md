@@ -42,3 +42,14 @@ Add --ocr only for a controlled test with permission. The program rejects small 
 .venv\Scripts\python.exe -m unittest test_integrated_feed test_integrated_detection test_integrated_console test_perception_profiles -v
 ```
 New tests cover profile mapping, model switch, FPS cap, crop geometry and OCR parsing. They do not validate World or OCR accuracy, live drone performance, or Windows GPU compatibility. Run them before merging. No geospatial coordinates or identities are inferred.
+
+## Combined perception
+
+Select **Combined traffic + hazards**. The primary COCO public-safety profile runs at the selected FPS cap (default 15), while World runs at up to 5 FPS, serially on the same worker and the exact same source frame. World runs in FP32 at no more than 960 inference size. The primary model remains selectable. No secondary boxes are reused on later frames; expect the experimental labels to appear only on World-processed frames. The console displays source labels, current-frame per-model prediction timings and whether World ran. Same-label overlapping cross-model boxes are suppressed in favor of the COCO result; distinct labels may overlap and counts are candidate boxes, not unique physical entities. A World initialization or inference failure leaves COCO running, with an explicit warning; restart AI to retry. Single-model profiles remain available. No extra model weights or pip installs are needed if World preflight already passed.
+
+Additional tests:
+```cmd
+.venv\Scripts\python.exe -m unittest test_integrated_feed test_integrated_detection test_integrated_console test_perception_profiles test_perception_fusion -v
+```
+
+The scheduler polling delay is reduced, but FFmpeg timestamp behavior is intentionally unchanged pending separate reproduction of duplicate DTS warnings. Combined inference and sustained live performance still require Windows hardware validation.

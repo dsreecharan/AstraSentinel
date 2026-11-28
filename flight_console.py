@@ -9,7 +9,7 @@ from PIL import Image, ImageTk
 from integrated_feed import Feed, WIDTH, HEIGHT, URL, DIAGNOSTIC_FILE
 from integrated_server import Server, listening, local_ips
 from integrated_detection import Detector, Settings, counts, ROAD_CLASSES
-from perception_profiles import PROFILE_OPTIONS, WORLD_PROFILE, WORLD_MODEL, model_for_profile
+from perception_profiles import PROFILE_OPTIONS, WORLD_PROFILE, FUSION_PROFILE, WORLD_MODEL, model_for_profile
 
 BG='#101720'; PANEL='#1a2532'; LINE='#344456'; FG='#e9eff6'; MUTED='#a0afbf'; ACCENT='#59d7b0'; WARN='#ffc582'
 
@@ -118,6 +118,8 @@ class Console:
         self.model.set(model_for_profile(self.model.get(), self.category.get()))
         if self.category.get()==WORLD_PROFILE:
             self.imgsz.set('640'); self.fps.set('5'); self.precision.set('FP32')
+        elif self.category.get()==FUSION_PROFILE:
+            self.imgsz.set('960'); self.fps.set('15'); self.precision.set('FP32')
     def start_ai(self):
         if self.precision.get()=='FP16' and self.device.get()=='CPU': messagebox.showwarning('Precision','FP16 requires CUDA. Select FP32 for CPU.'); return
         self.frozen=None; self.view.set('AI overlay'); self.last_ai_error=None
@@ -191,8 +193,12 @@ class Console:
                 c=counts(shown_result)
                 for name,n in sorted(c.items()): self.table.insert('', 'end',values=(name,n,f'{max(d.confidence for d in shown_result.detections if d.label==name):.0%}'))
         if shown_result:
+            timings=' | '.join(f'{name} {ms:.1f} ms' for name,ms in shown_result.model_times)
+            extra=shown_result.secondary_state
+            if timings or extra:
+                self.ai_device.config(text='Device: '+dev+'\n'+timings+'\n'+extra[:180])
             people=sum(d.label=='person' for d in shown_result.detections); vehicles=sum(d.label in ROAD_CLASSES and d.label!='person' for d in shown_result.detections)
-            self.summary.config(text=f'People {people}  |  Vehicles {vehicles}\n{len(shown_result.detections)} total'+(' (frozen)' if self.frozen else ''))
+            self.summary.config(text=f'People {people}  |  Vehicles {vehicles}\n{len(shown_result.detections)} candidates'+(' (frozen)' if self.frozen else ''))
         else: self.summary.config(text='No annotated frame displayed')
         if now-self.last_log_time>.5:
             self.last_log_time=now; entries=tuple(sorted(self.server.get_logs()+logs,key=lambda x:x[0])[-30:])

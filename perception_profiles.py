@@ -5,6 +5,7 @@ PERSONAL = frozenset(('backpack', 'handbag', 'suitcase', 'umbrella', 'bottle', '
 ANIMALS = frozenset(('dog', 'cow', 'horse', 'cat', 'sheep', 'bird'))
 ALL_COCO = 'All COCO objects'
 WORLD_PROFILE = 'Experimental traffic + hazards'
+FUSION_PROFILE = 'Combined traffic + hazards'
 WORLD_MODEL = 'yolov8s-worldv2.pt'
 WORLD_PROMPTS = ('person', 'car', 'motorcycle', 'bus', 'truck', 'bicycle',
                  'auto rickshaw', 'van', 'ambulance', 'fire engine',
@@ -20,7 +21,7 @@ PROFILES = {
     'Animals': ANIMALS,
     ALL_COCO: None,
 }
-PROFILE_OPTIONS = tuple(PROFILES) + (WORLD_PROFILE,)
+PROFILE_OPTIONS = tuple(PROFILES) + (WORLD_PROFILE, FUSION_PROFILE)
 
 
 def class_ids(names, profile):
@@ -41,6 +42,8 @@ def class_ids(names, profile):
 def model_for_profile(model, profile):
     if profile == WORLD_PROFILE:
         return WORLD_MODEL
+    if profile == FUSION_PROFILE:
+        return 'yolo11s.pt' if model == WORLD_MODEL else model
     if profile not in PROFILES:
         raise ValueError(f'Unknown profile: {profile}')
     return 'yolo11s.pt' if model == WORLD_MODEL else model
