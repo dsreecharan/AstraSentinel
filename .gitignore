@@ -21,3 +21,6 @@ recordings/
 tree.txt
 write_new_files.py
 cleanup_legacy.py
+
+.venv-vlm/
+*.safetensors
