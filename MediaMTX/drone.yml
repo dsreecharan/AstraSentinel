@@ -1,0 +1,11 @@
+logLevel: info
+rtsp: false
+rtmp: true
+rtmpAddress: :1935
+hls: false
+webrtc: false
+srt: false
+moq: false
+paths:
+  live/drone:
+    source: publisher

@@ -1,0 +1,170 @@
+"""Optional YOLO inference on the existing Flight Monitor latest-frame feed.
+No second RTMP connection, no identity recognition, no recording.
+"""
+from dataclasses import dataclass
+from collections import Counter
+import threading
+import time
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+from integrated_feed import WIDTH, HEIGHT
+
+ROOT = Path(__file__).resolve().parent
+ROAD_CLASSES = {'person', 'bicycle', 'car', 'motorcycle', 'bus', 'truck', 'train', 'boat', 'airplane'}
+
+@dataclass(frozen=True)
+class Settings:
+    model: str = 'yolo11s.pt'
+    device: str = 'CUDA GPU'
+    confidence: float = 0.30
+    imgsz: int = 960
+    max_fps: int = 30
+    category: str = 'People + vehicles'
+    half: bool = False
+
+@dataclass(frozen=True)
+class Detection:
+    box: tuple
+    label: str
+    confidence: float
+
+@dataclass(frozen=True)
+class Result:
+    sequence: int
+    attempt: int
+    received: float
+    image: Image.Image
+    detections: tuple
+    elapsed_ms: float
+    rate: float
+
+
+def annotate(frame, detections):
+    img = Image.frombytes('RGB', (WIDTH, HEIGHT), frame.data)
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype('arial.ttf', 19)
+    except OSError:
+        try: font = ImageFont.truetype('DejaVuSans.ttf', 19)
+        except OSError: font = ImageFont.load_default()
+    for d in detections:
+        x1,y1,x2,y2 = (round(v) for v in d.box)
+        x1,x2 = max(0,min(WIDTH-1,x1)),max(0,min(WIDTH-1,x2))
+        y1,y2 = max(0,min(HEIGHT-1,y1)),max(0,min(HEIGHT-1,y2))
+        color = '#54e6a6' if d.label == 'person' else '#65baff' if d.label in ROAD_CLASSES else '#f4bc71'
+        draw.rectangle((x1,y1,x2,y2), outline=color, width=3)
+        label = f'{d.label} {d.confidence:.0%}'
+        left,top,right,bottom = draw.textbbox((0,0),label,font=font)
+        tw,th = right-left+10,bottom-top+8
+        lx = min(x1,max(0,WIDTH-tw)); ly = max(0,y1-th)
+        draw.rectangle((lx,ly,min(WIDTH-1,lx+tw),min(HEIGHT-1,ly+th)),fill=color)
+        draw.text((lx+5,ly+4-top),label,fill='#10151e',font=font)
+    return img
+
+
+class YoloBackend:
+    def __init__(self, config):
+        import torch
+        from ultralytics import YOLO
+        self.cfg = config
+        cuda = torch.cuda.is_available()
+        if config.device == 'CUDA GPU' and not cuda:
+            raise RuntimeError('CUDA unavailable in this Python environment. Check NVIDIA driver and CUDA-enabled PyTorch, or select CPU.')
+        self.device = 0 if cuda and config.device != 'CPU' else 'cpu'
+        self.description = ('CUDA: '+torch.cuda.get_device_name(0)) if self.device == 0 else 'CPU (no CUDA acceleration)'
+        # Only official model names exposed in the UI. Local weights are preferred.
+        local = ROOT / config.model
+        self.model = YOLO(str(local) if local.is_file() else config.model)
+        names = self.model.names
+        names = names if isinstance(names,dict) else dict(enumerate(names))
+        wanted = {'person'} if config.category == 'People only' else ROAD_CLASSES
+        self.classes = None if config.category == 'All COCO objects' else [int(i) for i,n in names.items() if n in wanted]
+        if self.classes == []:
+            raise RuntimeError('Model does not contain requested classes.')
+
+    def predict(self, frame):
+        import numpy as np
+        # FFmpeg produces RGB. Ultralytics ndarray input expects BGR.
+        rgb = np.frombuffer(frame.data,dtype=np.uint8).reshape(HEIGHT,WIDTH,3)
+        bgr = np.ascontiguousarray(rgb[:,:,::-1])
+        kwargs = dict(source=bgr, device=self.device, imgsz=self.cfg.imgsz,
+                      conf=self.cfg.confidence, iou=0.5, max_det=100, verbose=False,
+                      save=False, classes=self.classes, half=self.cfg.half and self.device == 0)
+        # FP32 baseline; optional FP16 is explicit and CUDA-only.
+        r = self.model.predict(**kwargs)[0]
+        actual = str(self.model.predictor.device)
+        if self.device == 0 and not actual.startswith('cuda'):
+            raise RuntimeError(f'Requested CUDA but active predictor is {actual}')
+        self.description = f'{actual} | {"FP16" if self.cfg.half and self.device == 0 else "FP32"}'
+        if r.boxes is None: return ()
+        boxes = r.boxes.xyxy.detach().cpu().tolist()
+        scores = r.boxes.conf.detach().cpu().tolist()
+        classes = r.boxes.cls.detach().cpu().tolist()
+        return tuple(Detection(tuple(b),str(r.names[int(c)]),float(s)) for b,s,c in zip(boxes,scores,classes))
+
+
+class Detector:
+    def __init__(self, feed, backend_factory=YoloBackend):
+        self.feed=feed; self.backend_factory=backend_factory
+        self.lock=threading.Lock(); self.stop_event=threading.Event()
+        self.thread=None; self.result=None; self.status='Idle'; self.device='—'
+
+    def snapshot(self):
+        with self.lock: return self.status,self.device,self.result
+
+    def _set(self, status, device=None, clear=False):
+        with self.lock:
+            self.status=status
+            if device is not None: self.device=device
+            if clear: self.result=None
+
+    def start(self, config):
+        if self.thread and self.thread.is_alive(): return False
+        self.stop_event=threading.Event()
+        self._set('Loading model (first launch may download weights)…','—',True)
+        self.thread=threading.Thread(target=self._run,args=(config,),daemon=True)
+        self.thread.start(); return True
+
+    def stop(self):
+        self.stop_event.set(); self._set('Stopping…',clear=True)
+
+    def _run(self, config):
+        try:
+            backend=self.backend_factory(config)
+            self._set('Waiting for fresh video',backend.description,True)
+            last=-1; next_run=0.; prev_done=None
+            while not self.stop_event.is_set():
+                now=time.monotonic()
+                state,_,frame,_,attempt,*_=self.feed.snapshot()
+                if state!='Live' or frame is None or now-frame.received>2:
+                    self._set('Waiting for fresh live video',clear=True)
+                    self.stop_event.wait(.08); continue
+                if frame.sequence==last or now<next_run:
+                    self.stop_event.wait(.015); continue
+                last=frame.sequence; next_run=now+1/max(1,config.max_fps)
+                started=time.perf_counter()
+                detections=tuple(backend.predict(frame))
+                image=annotate(frame,detections)
+                elapsed=(time.perf_counter()-started)*1000
+                done=time.monotonic()
+                rate=1/(done-prev_done) if prev_done is not None and done>prev_done else 0.
+                prev_done=done
+                # Never attach predictions to a different source frame.
+                # Suppress results from a disconnected/stale source.
+                current=self.feed.snapshot()
+                if self.stop_event.is_set(): break
+                if current[0]!='Live' or current[2] is None or current[4]!=attempt or done-frame.received>2:
+                    self._set('Waiting for fresh video / inference too slow',clear=True); continue
+                with self.lock:
+                    self.result=Result(frame.sequence,attempt,frame.received,image,detections,elapsed,rate)
+                    self.status='Detecting'
+                    self.device=backend.description
+        except Exception as exc:
+            self._set(f'Error: {type(exc).__name__}: {exc}',clear=True)
+        finally:
+            if self.stop_event.is_set(): self._set('Stopped',clear=True)
+
+
+def counts(result):
+    return Counter(d.label for d in result.detections)

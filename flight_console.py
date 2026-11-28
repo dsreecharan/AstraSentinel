@@ -1,0 +1,208 @@
+"""Single-window video + object detection console. No drone control or telemetry."""
+import ipaddress
+import time
+import threading
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+from pathlib import Path
+from PIL import Image, ImageTk
+from integrated_feed import Feed, WIDTH, HEIGHT, URL, DIAGNOSTIC_FILE
+from integrated_server import Server, listening, local_ips
+from integrated_detection import Detector, Settings, counts, ROAD_CLASSES
+
+BG='#101720'; PANEL='#1a2532'; LINE='#344456'; FG='#e9eff6'; MUTED='#a0afbf'; ACCENT='#59d7b0'; WARN='#ffc582'
+
+def valid_result(raw, result, now):
+    return (result is not None and raw[0]=='Live' and raw[2] is not None
+            and raw[4]==result.attempt and raw[2].sequence>=result.sequence
+            and 0<=now-result.received<=1.0)
+
+class Console:
+    def __init__(self, root, feed=None, server=None, detector=None):
+        self.root=root; self.feed=feed or Feed(); self.server=server or Server()
+        self.detector=detector or Detector(self.feed)
+        self.closed=False; self.port=False; self.last_check=-10; self.check_busy=False
+        self.full=False; self.photo=None; self.render_key=None; self.displayed=None; self.frozen=None
+        self.last_logs=None; self.last_table=None; self.last_log_time=0; self.last_ai_error=None
+        root.title('Flight Monitor | Integrated Operations Console'); root.configure(bg=BG)
+        root.geometry(f'{min(1420,root.winfo_screenwidth()-50)}x{min(850,root.winfo_screenheight()-90)}')
+        root.minsize(980,620); root.protocol('WM_DELETE_WINDOW',self.close)
+        root.bind('<F11>', self.fullscreen); root.bind('<Escape>',self.exit_fullscreen)
+        style=ttk.Style(root); style.theme_use('clam')
+        style.configure('TCombobox',fieldbackground=PANEL,background=LINE,foreground=FG,arrowcolor=FG)
+        style.map('TCombobox',fieldbackground=[('readonly',PANEL)],foreground=[('readonly',FG)])
+        style.configure('Treeview',background=BG,fieldbackground=BG,foreground=FG,rowheight=23)
+        style.configure('Treeview.Heading',background=LINE,foreground=FG)
+        head=tk.Frame(root,bg=BG); head.pack(fill='x',padx=18,pady=(12,10))
+        self.label(head,'FLIGHT MONITOR',22,FG,True).pack(side='left')
+        self.label(head,'  /  OPERATIONS CONSOLE',10).pack(side='left')
+        self.badge=self.label(head,'IDLE',12,ACCENT,True); self.badge.pack(side='right')
+        body=tk.Frame(root,bg=BG); body.pack(fill='both',expand=True,padx=18,pady=(0,8))
+        body.grid_rowconfigure(0,weight=1); body.grid_columnconfigure(1,weight=1)
+        left=tk.Frame(body,bg=PANEL,width=235); left.grid(row=0,column=0,sticky='nsw',padx=(0,10)); left.pack_propagate(False)
+        center=tk.Frame(body,bg=BG); center.grid(row=0,column=1,sticky='nsew')
+        right=tk.Frame(body,bg=PANEL,width=255); right.grid(row=0,column=2,sticky='nse',padx=(10,0)); right.pack_propagate(False)
+        self.section(left,'01  /  CONNECTION')
+        self.server_status=self.label(left,'Server: checking',9); self.server_status.pack(anchor='w',padx=12)
+        self.start_server=self.button(left,'Start server',self.on_server); self.start_server.pack(fill='x',padx=12,pady=(5,3))
+        self.stop_server=self.button(left,'Stop owned server',self.on_stop_server); self.stop_server.pack(fill='x',padx=12)
+        self.ip=tk.StringVar(); self.publish=tk.StringVar(); self.ipbox=self.combo(left,'PC HOTSPOT IPv4',self.ip,[],editable=True)
+        self.ip.trace_add('write',self.url_changed)
+        self.button(left,'Refresh IP addresses',self.refresh_ips).pack(fill='x',padx=12,pady=4)
+        self.label(left,'DJI GO 4 PUBLISH URL',9,MUTED,True).pack(anchor='w',padx=12,pady=(8,3))
+        tk.Entry(left,textvariable=self.publish,state='readonly',readonlybackground=BG,fg=FG,relief='flat',font=('Consolas',9)).pack(fill='x',padx=12,ipady=5)
+        self.button(left,'Copy publishing URL',self.copy_url).pack(fill='x',padx=12,pady=4)
+        self.mode=tk.StringVar(value='Low latency'); self.combo(left,'DECODER MODE',self.mode,['Low latency','Compatibility'])
+        self.connect_btn=self.button(left,'Connect video',self.connect,True); self.connect_btn.pack(fill='x',padx=12,pady=(8,3))
+        self.disconnect_btn=self.button(left,'Disconnect video',self.disconnect); self.disconnect_btn.pack(fill='x',padx=12)
+        self.section(left,'02  /  VIEW TOOLS')
+        self.freeze_btn=self.button(left,'Freeze displayed frame',self.freeze); self.freeze_btn.pack(fill='x',padx=12,pady=(0,4))
+        self.button(left,'Save displayed snapshot',self.save).pack(fill='x',padx=12,pady=(0,4))
+        self.button(left,'Fullscreen  F11',self.fullscreen).pack(fill='x',padx=12)
+        self.label(left,'Monitoring only.\nPilot with RC / DJI GO 4.',9).pack(side='bottom',anchor='w',padx=12,pady=10)
+        top=tk.Frame(center,bg=PANEL); top.pack(fill='x')
+        self.view=tk.StringVar(value='AI overlay')
+        for choice in ('Raw video','AI overlay'):
+            tk.Radiobutton(top,text=choice,value=choice,variable=self.view,command=self.change_view,bg=PANEL,fg=FG,selectcolor=LINE,activebackground=PANEL,activeforeground=FG,indicatoron=False,bd=0,padx=12,pady=8).pack(side='left',padx=3,pady=4)
+        self.view_note=self.label(top,'WAITING',9,ACCENT,True); self.view_note.pack(side='right',padx=10)
+        self.canvas=tk.Canvas(center,bg='#090e15',highlightthickness=0); self.canvas.pack(fill='both',expand=True)
+        self.detail=self.label(center,'Waiting for drone stream',9); self.detail.pack(fill='x',pady=5)
+        metrics=tk.Frame(center,bg=BG); metrics.pack(fill='x',pady=(0,7)); self.metrics={}
+        for i,key in enumerate(('DECODE FPS','AI FPS','AI WORK ms','LOCAL AGE','OBJECTS')):
+            metrics.grid_columnconfigure(i,weight=1,uniform='metric'); cell=tk.Frame(metrics,bg=PANEL); cell.grid(row=0,column=i,sticky='nsew',padx=(0,4))
+            self.label(cell,key,8).pack(anchor='w',padx=7,pady=(5,0)); self.metrics[key]=self.label(cell,'—',15,FG,True); self.metrics[key].pack(anchor='w',padx=7,pady=(0,5))
+        logs_head=tk.Frame(center,bg=PANEL); logs_head.pack(fill='x'); self.label(logs_head,'DIAGNOSTICS',9,ACCENT,True).pack(side='left',padx=9)
+        self.button(logs_head,'Copy',self.copy_logs).pack(side='right',padx=4,pady=2)
+        self.log_text=tk.Text(center,height=4,bg=PANEL,fg=MUTED,font=('Consolas',9),relief='flat',state='disabled',wrap='word'); self.log_text.pack(fill='x')
+        self.section(right,'03  /  AI PERCEPTION')
+        self.model=tk.StringVar(value='yolo11s.pt'); self.device=tk.StringVar(value='CUDA GPU'); self.category=tk.StringVar(value='People + vehicles')
+        self.imgsz=tk.StringVar(value='960'); self.conf=tk.StringVar(value='0.30'); self.fps=tk.StringVar(value='30'); self.precision=tk.StringVar(value='FP32')
+        self.fields=[self.combo(right,'MODEL',self.model,['yolo11s.pt','yolo11n.pt','yolo11m.pt','yolov8n.pt']),self.combo(right,'COMPUTE',self.device,['CUDA GPU','Auto','CPU']),self.combo(right,'CLASSES',self.category,['People + vehicles','People only','All COCO objects'])]
+        pair=tk.Frame(right,bg=PANEL); pair.pack(fill='x',padx=6)
+        a=tk.Frame(pair,bg=PANEL); a.pack(side='left',fill='x',expand=True); b=tk.Frame(pair,bg=PANEL); b.pack(side='left',fill='x',expand=True)
+        self.fields.extend([self.combo(a,'SIZE',self.imgsz,['640','960','1280'],width=6),self.combo(b,'FPS CAP',self.fps,['5','10','15','30'],width=6),self.combo(a,'CONFIDENCE',self.conf,['0.15','0.20','0.25','0.30','0.35','0.50','0.65'],width=6),self.combo(b,'PRECISION',self.precision,['FP32','FP16'],width=6)])
+        self.ai_start=self.button(right,'Start AI detection',self.start_ai,True); self.ai_start.pack(fill='x',padx=12,pady=(9,4))
+        self.ai_stop=self.button(right,'Stop AI',self.stop_ai); self.ai_stop.pack(fill='x',padx=12)
+        self.ai_status=self.label(right,'Idle',9,ACCENT,True); self.ai_status.config(wraplength=226); self.ai_status.pack(anchor='w',padx=12,pady=(5,0))
+        self.ai_device=self.label(right,'Device: —',9); self.ai_device.config(wraplength=226); self.ai_device.pack(anchor='w',padx=12)
+        self.section(right,'04  /  FRAME DETECTIONS')
+        self.summary=self.label(right,'No current detections',9,FG,True); self.summary.config(wraplength=230); self.summary.pack(anchor='w',padx=12,pady=(0,4))
+        table_frame=tk.Frame(right,bg=PANEL); table_frame.pack(fill='both',expand=True,padx=12,pady=(0,8))
+        self.table=ttk.Treeview(table_frame,columns=('class','count','conf'),show='headings',height=4)
+        for name,title,width in [('class','Class',85),('count','Count',45),('conf','Top %',55)]: self.table.heading(name,text=title); self.table.column(name,width=width,anchor='w',stretch=True)
+        sb=ttk.Scrollbar(table_frame,orient='vertical',command=self.table.yview); self.table.configure(yscrollcommand=sb.set); sb.pack(side='right',fill='y'); self.table.pack(side='left',fill='both',expand=True)
+        self.label(root,'LOCAL RTMP  •  1280 × 720  •  Anonymous object detection  •  No GPS or flight control  •  Frame age is local, not end-to-end latency',9).pack(fill='x',padx=18,pady=(0,7))
+        self.refresh_ips(); self.tick()
+    def label(self,p,text,size=10,color=MUTED,bold=False): return tk.Label(p,text=text,bg=p.cget('bg'),fg=color,font=('Segoe UI',size,'bold' if bold else 'normal'),justify='left',anchor='w')
+    def button(self,p,text,cmd,primary=False): return tk.Button(p,text=text,command=cmd,bg=ACCENT if primary else LINE,fg=BG if primary else FG,activebackground=ACCENT,activeforeground=BG,relief='flat',bd=0,pady=5,font=('Segoe UI',9,'bold'),cursor='hand2')
+    def section(self,p,text): self.label(p,text,10,ACCENT,True).pack(anchor='w',padx=12,pady=(11,5))
+    def combo(self,p,label,var,values,editable=False,width=18):
+        self.label(p,label,8,MUTED,True).pack(anchor='w',padx=12,pady=(5,2)); c=ttk.Combobox(p,textvariable=var,values=values,state='normal' if editable else 'readonly',width=width); c.pack(fill='x',padx=12); return c
+    def refresh_ips(self):
+        ips=local_ips(); self.ipbox['values']=ips
+        if ips and self.ip.get() not in ips: self.ip.set(ips[0])
+    def url_changed(self,*_):
+        try:
+            ip=ipaddress.IPv4Address(self.ip.get().strip()); self.publish.set('' if ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip.is_link_local else f'rtmp://{ip}:1935/live/drone')
+        except ValueError: self.publish.set('')
+    def copy_url(self):
+        if not self.publish.get(): messagebox.showwarning('Hotspot address','Select or enter your PC hotspot IPv4 address.'); return
+        self.root.clipboard_clear(); self.root.clipboard_append(self.publish.get())
+    def on_server(self): self.server.start(); self.last_check=-10
+    def on_stop_server(self): self.disconnect(); self.server.stop(); self.last_check=-10
+    def connect(self): self.frozen=None; self.feed.start(URL,self.mode.get()=='Low latency')
+    def disconnect(self): self.frozen=None; self.detector.stop(); self.feed.stop()
+    def start_ai(self):
+        if self.precision.get()=='FP16' and self.device.get()=='CPU': messagebox.showwarning('Precision','FP16 requires CUDA. Select FP32 for CPU.'); return
+        self.frozen=None; self.view.set('AI overlay'); self.last_ai_error=None
+        self.detector.start(Settings(self.model.get(),self.device.get(),float(self.conf.get()),int(self.imgsz.get()),int(self.fps.get()),self.category.get(),self.precision.get()=='FP16'))
+    def stop_ai(self): self.frozen=None; self.detector.stop()
+    def change_view(self): self.frozen=None; self.render_key=None
+    def freeze(self):
+        if self.frozen: self.frozen=None
+        elif self.displayed: self.frozen=self.displayed
+        self.render_key=None
+    def save(self):
+        item=self.frozen or self.displayed
+        if item is None: return
+        img=item[1]; path=filedialog.asksaveasfilename(defaultextension='.png',filetypes=[('PNG','*.png')],initialfile=time.strftime('flight_%Y%m%d_%H%M%S.png'))
+        if path:
+            try: img.save(path); self.server.log('Snapshot saved: '+path)
+            except OSError as exc: messagebox.showerror('Snapshot failed',str(exc))
+    def copy_logs(self):
+        try: text=DIAGNOSTIC_FILE.read_text(encoding='utf-8',errors='replace')[-60000:]
+        except OSError: text=''
+        status,device,_=self.detector.snapshot(); self.root.clipboard_clear(); self.root.clipboard_append(text+'\nAI: '+status+' | '+device)
+    def fullscreen(self,event=None): self.full=not self.full; self.root.attributes('-fullscreen',self.full)
+    def exit_fullscreen(self,event=None): self.full=False; self.root.attributes('-fullscreen',False)
+    def check_listener(self):
+        try: self.port=listening()
+        finally: self.check_busy=False
+    def tick(self):
+        if self.closed: return
+        now=time.monotonic(); raw=self.feed.snapshot(); status,detail,frame,decode,attempt,seq,logs=raw; ai,dev,result=self.detector.snapshot()
+        if now-self.last_check>3 and not self.check_busy:
+            self.last_check=now; self.check_busy=True; threading.Thread(target=self.check_listener,daemon=True).start()
+        live=status=='Live' and frame is not None and now-frame.received<=1
+        active=self.detector.thread is not None and self.detector.thread.is_alive(); reader=self.feed.thread is not None and self.feed.thread.is_alive()
+        owned=self.server.proc is not None and self.server.proc.poll() is None
+        self.server_status.config(text='Server: '+self.server.status(self.port),wraplength=208)
+        self.start_server.config(state='disabled' if owned or self.port else 'normal'); self.stop_server.config(state='normal' if owned else 'disabled')
+        self.connect_btn.config(state='disabled' if reader else 'normal'); self.disconnect_btn.config(state='normal' if reader else 'disabled')
+        self.ai_start.config(state='disabled' if active else 'normal'); self.ai_stop.config(state='normal' if active else 'disabled')
+        for field in self.fields: field.config(state='disabled' if active else 'readonly')
+        self.badge.config(text='LIVE' if live else status.upper(),fg=ACCENT if live else WARN)
+        self.ai_status.config(text=ai,fg=WARN if ai.startswith('Error') else ACCENT); self.ai_device.config(text='Device: '+dev)
+        if ai.startswith('Error') and self.last_ai_error!=ai: self.last_ai_error=ai; self.server.log('AI '+ai)
+        valid=valid_result(raw,result,now)
+        if self.frozen: item=self.frozen
+        elif self.view.get()=='AI overlay' and valid: item=(('ai',result.attempt,result.sequence),result.image,result.received,result)
+        elif live:
+            key=('raw',attempt,frame.sequence)
+            img=self.displayed[1] if self.displayed and self.displayed[0]==key else Image.frombytes('RGB',(WIDTH,HEIGHT),frame.data)
+            item=(key,img,frame.received,None)
+        else: item=None
+        self.displayed=item
+        size=(max(1,self.canvas.winfo_width()),max(1,self.canvas.winfo_height())); key=(item[0] if item else 'empty',size)
+        if key!=self.render_key:
+            self.canvas.delete('all'); self.photo=None
+            if item:
+                img=item[1].copy(); img.thumbnail(size,Image.Resampling.BILINEAR); self.photo=ImageTk.PhotoImage(img); self.canvas.create_image(size[0]//2,size[1]//2,image=self.photo)
+            else: self.canvas.create_text(size[0]//2,size[1]//2,text='NO FRESH VIDEO\nConnect DJI GO 4 to the local RTMP server',fill=MUTED,font=('Segoe UI',13),justify='center',width=max(100,size[0]-35))
+            self.render_key=key
+        shown_result=item[3] if item else None
+        self.view_note.config(text='FROZEN' if self.frozen else 'AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg=WARN if self.frozen else ACCENT)
+        self.freeze_btn.config(text='Resume live' if self.frozen else 'Freeze displayed frame',state='normal' if item else 'disabled')
+        self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+('  |  AI pending — showing raw feed' if live and self.view.get()=='AI overlay' and not valid and not self.frozen else ''),wraplength=max(200,size[0]))
+        values={'DECODE FPS':f'{decode:.1f}' if live else '—','AI FPS':f'{result.rate:.1f}' if valid else '—','AI WORK ms':f'{result.elapsed_ms:.1f}' if valid else '—','LOCAL AGE':f'{(now-item[2])*1000:.0f} ms' if item else '—','OBJECTS':str(len(shown_result.detections)) if shown_result else '—'}
+        for k,v in values.items(): self.metrics[k].config(text=v)
+        # Counts always correspond to displayed annotated frame, not a newer raw frame.
+        table_key=(shown_result.attempt,shown_result.sequence) if shown_result else None
+        if table_key!=self.last_table:
+            self.table.delete(*self.table.get_children()); self.last_table=table_key
+            if shown_result:
+                c=counts(shown_result)
+                for name,n in sorted(c.items()): self.table.insert('', 'end',values=(name,n,f'{max(d.confidence for d in shown_result.detections if d.label==name):.0%}'))
+        if shown_result:
+            people=sum(d.label=='person' for d in shown_result.detections); vehicles=sum(d.label in ROAD_CLASSES and d.label!='person' for d in shown_result.detections)
+            self.summary.config(text=f'People {people}  |  Vehicles {vehicles}\n{len(shown_result.detections)} total'+(' (frozen)' if self.frozen else ''))
+        else: self.summary.config(text='No annotated frame displayed')
+        if now-self.last_log_time>.5:
+            self.last_log_time=now; entries=tuple(sorted(self.server.get_logs()+logs,key=lambda x:x[0])[-30:])
+            if entries!=self.last_logs:
+                self.last_logs=entries; self.log_text.config(state='normal'); self.log_text.delete('1.0','end'); self.log_text.insert('end','\n'.join(f'{t}  {m}' for t,m in entries)); self.log_text.see('end'); self.log_text.config(state='disabled')
+        self.root.after(30,self.tick)
+    def close(self):
+        self.closed=True; self.detector.stop(); self.feed.stop(); self.root.withdraw()
+        # Only owned server is stopped. Do not block Tk during process cleanup.
+        def cleanup():
+            self.feed.close(); self.server.stop()
+        worker=threading.Thread(target=cleanup,daemon=True); worker.start()
+        deadline=time.monotonic()+10
+        def check():
+            if not worker.is_alive() or time.monotonic()>deadline: self.root.destroy()
+            else: self.root.after(80,check)
+        check()
+
+if __name__=='__main__':
+    root=tk.Tk(); Console(root); root.mainloop()
