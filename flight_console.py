@@ -10,6 +10,7 @@ from integrated_feed import Feed, WIDTH, HEIGHT, URL, DIAGNOSTIC_FILE
 from integrated_server import Server, listening, local_ips
 from integrated_detection import Detector, Settings, counts, ROAD_CLASSES
 from perception_profiles import PROFILE_OPTIONS, WORLD_PROFILE, FUSION_PROFILE, WORLD_MODEL, model_for_profile
+from awareness_panel import AwarenessPanel
 
 BG='#101720'; PANEL='#1a2532'; LINE='#344456'; FG='#e9eff6'; MUTED='#a0afbf'; ACCENT='#59d7b0'; WARN='#ffc582'
 
@@ -25,6 +26,7 @@ class Console:
         self.closed=False; self.port=False; self.last_check=-10; self.check_busy=False
         self.full=False; self.photo=None; self.render_key=None; self.displayed=None; self.frozen=None
         self.last_logs=None; self.last_table=None; self.last_log_time=0; self.last_ai_error=None
+        self.awareness=None
         root.title('AstraSentinel | Operations Console'); root.configure(bg=BG)
         root.geometry(f'{min(1420,root.winfo_screenwidth()-50)}x{min(850,root.winfo_screenheight()-90)}')
         root.minsize(980,620); root.protocol('WM_DELETE_WINDOW',self.close)
@@ -66,6 +68,7 @@ class Console:
         for choice in ('Raw video','AI overlay'):
             tk.Radiobutton(top,text=choice,value=choice,variable=self.view,command=self.change_view,bg=PANEL,fg=FG,selectcolor=LINE,activebackground=PANEL,activeforeground=FG,indicatoron=False,bd=0,padx=12,pady=8).pack(side='left',padx=3,pady=4)
         self.view_note=self.label(top,'WAITING',9,ACCENT,True); self.view_note.pack(side='right',padx=10)
+        self.button(top,'MK-III Observations',self.open_awareness).pack(side='left',padx=4,pady=4)
         self.canvas=tk.Canvas(center,bg='#090e15',highlightthickness=0); self.canvas.pack(fill='both',expand=True)
         self.detail=self.label(center,'Waiting for drone stream',9); self.detail.pack(fill='x',pady=5)
         metrics=tk.Frame(center,bg=BG); metrics.pack(fill='x',pady=(0,7)); self.metrics={}
@@ -100,6 +103,14 @@ class Console:
     def section(self,p,text): self.label(p,text,10,ACCENT,True).pack(anchor='w',padx=12,pady=(11,5))
     def combo(self,p,label,var,values,editable=False,width=18):
         self.label(p,label,8,MUTED,True).pack(anchor='w',padx=12,pady=(5,2)); c=ttk.Combobox(p,textvariable=var,values=values,state='normal' if editable else 'readonly',width=width); c.pack(fill='x',padx=12); return c
+    def open_awareness(self):
+        if self.awareness is None:
+            self.awareness=AwarenessPanel(self.root,self.close_awareness)
+        else:
+            self.awareness.window.lift()
+    def close_awareness(self):
+        if self.awareness is not None:
+            self.awareness.close(); self.awareness=None
     def refresh_ips(self):
         ips=local_ips(); self.ipbox['values']=ips
         if ips and self.ip.get() not in ips: self.ip.set(ips[0])
@@ -180,6 +191,9 @@ class Console:
             else: self.canvas.create_text(size[0]//2,size[1]//2,text='NO FRESH VIDEO\nConnect DJI GO 4 to the local RTMP server',fill=MUTED,font=('Segoe UI',13),justify='center',width=max(100,size[0]-35))
             self.render_key=key
         shown_result=item[3] if item else None
+        if self.awareness is not None:
+            self.awareness.update(shown_result if valid and shown_result is result else None,
+                                  self.category.get(),live,bool(self.frozen),self.view.get()=='AI overlay')
         self.view_note.config(text='FROZEN' if self.frozen else 'AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg=WARN if self.frozen else ACCENT)
         self.freeze_btn.config(text='Resume live' if self.frozen else 'Freeze displayed frame',state='normal' if item else 'disabled')
         self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+('  |  AI pending — showing raw feed' if live and self.view.get()=='AI overlay' and not valid and not self.frozen else ''),wraplength=max(200,size[0]))
@@ -206,7 +220,7 @@ class Console:
                 self.last_logs=entries; self.log_text.config(state='normal'); self.log_text.delete('1.0','end'); self.log_text.insert('end','\n'.join(f'{t}  {m}' for t,m in entries)); self.log_text.see('end'); self.log_text.config(state='disabled')
         self.root.after(30,self.tick)
     def close(self):
-        self.closed=True; self.detector.stop(); self.feed.stop(); self.root.withdraw()
+        self.closed=True; self.close_awareness(); self.detector.stop(); self.feed.stop(); self.root.withdraw()
         # Only owned server is stopped. Do not block Tk during process cleanup.
         def cleanup():
             self.feed.close(); self.server.stop()

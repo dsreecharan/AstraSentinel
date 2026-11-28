@@ -1,0 +1,61 @@
+"""Optional Tk environmental summary panel. No new inference or persistent state."""
+import tkinter as tk
+from situational_awareness import display_summary
+
+BG='#101720'
+PANEL='#1a2532'
+FG='#e9eff6'
+MUTED='#a0afbf'
+ACCENT='#59d7b0'
+WARN='#ffc582'
+
+
+class AwarenessPanel:
+    def __init__(self,root,on_close):
+        self.window=tk.Toplevel(root)
+        self.window.title('AstraSentinel | MK-III Environmental Observations')
+        self.window.configure(bg=BG)
+        self.window.geometry('510x440')
+        self.window.minsize(420,390)
+        self.window.protocol('WM_DELETE_WINDOW',on_close)
+        self.last_key=None
+        self.label(self.window,'ASTRASENTINEL / MK-III',18,ACCENT).pack(anchor='w',padx=14,pady=(12,4))
+        self.status=self.label(self.window,'Waiting for AI output',10,MUTED)
+        self.status.pack(fill='x',padx=14,pady=(0,8))
+        self.cards=[]
+        for name in ('Road vehicle candidates','Infrastructure candidates','Environmental hazard candidates'):
+            card=tk.Frame(self.window,bg=PANEL)
+            card.pack(fill='x',padx=14,pady=4)
+            self.label(card,name,10,MUTED).pack(anchor='w',padx=10,pady=(5,0))
+            number=self.label(card,'—',19,FG)
+            number.pack(anchor='w',padx=10)
+            detail=self.label(card,'Not evaluated',9,MUTED)
+            detail.configure(wraplength=380)
+            detail.pack(fill='x',padx=10,pady=(0,5))
+            self.cards.append((number,detail))
+        self.note=self.label(self.window,'Frame-level model candidates only; no incident determination.',10,WARN)
+        self.note.configure(wraplength=450)
+        self.note.pack(fill='x',padx=14,pady=8)
+
+    @staticmethod
+    def label(parent,text,size,color):
+        return tk.Label(parent,text=text,bg=parent.cget('bg'),fg=color,
+                        font=('Segoe UI',size),justify='left',anchor='w')
+
+    def update(self,result,profile,live,frozen,overlay):
+        key=(result.attempt,result.sequence,profile) if result is not None else None
+        key=(key,live,frozen,overlay)
+        if key==self.last_key:
+            return
+        self.last_key=key
+        summary,status=display_summary(result,profile,live,frozen,overlay)
+        self.status.configure(text=status+('  |  '+', '.join(summary.engines) if summary else ''))
+        for i,(number,detail) in enumerate(self.cards):
+            group=summary.groups[i] if summary else None
+            number.configure(text=str(group.count) if group and group.count is not None else '—')
+            labels=', '.join(f'{n} {label}' for label,n in group.labels) if group else ''
+            detail.configure(text=(group.coverage if group else 'Not evaluated')+(' | '+labels if labels else ''))
+        self.note.configure(text=(summary.hazard_note if summary else status)+'\nCounts are candidate boxes, not unique objects.')
+
+    def close(self):
+        self.window.destroy()
