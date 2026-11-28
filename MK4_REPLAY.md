@@ -1,0 +1,5 @@
+# MK-IV-C historical aircraft state viewer
+
+Run the standalone aircraft_state_viewer.py with an optional decoded DJI CSV path. The viewer loads only selected aircraft instrument channels and uses OSD.flyTime as a relative clock. Play, pause, restart, seek and 0.5x/1x/2x/4x playback are supported. Aircraft yaw and gimbal pitch have separate illustrative dials; pitch and roll values are displayed numerically. Charts break at missing data, large clock gaps and yaw wraps; downsampling can omit short extrema. Missing samples show N/A; all-zero channels and zero charge are flagged. The three height fields remain separate. Units are provisional decoder conventions.
+
+No GPS coordinates, flight path, camera imagery, identities, target locations, live telemetry, flight controls or video synchronization are included. Local only, no export or network connection. Invalid, duplicate or backwards flight clocks are rejected. Maximum 250000 rows. Seven new tests cover replay clock, seeking, gap handling, missing data, wrap and privacy. No new dependencies. Existing live flight console unchanged.
