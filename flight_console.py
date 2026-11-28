@@ -12,7 +12,8 @@ from integrated_detection import Detector, Settings, counts, ROAD_CLASSES
 from perception_profiles import PROFILE_OPTIONS, WORLD_PROFILE, FUSION_PROFILE, WORLD_MODEL, model_for_profile
 from awareness_panel import AwarenessPanel
 from session_counter import SessionCounter, review_candidates
-from session_reporting import ReportRecorder, write_csv
+from session_reporting import ReportRecorder
+from session_archive import SessionArchive
 
 BG='#101720'; PANEL='#1a2532'; LINE='#344456'; FG='#e9eff6'; MUTED='#a0afbf'; ACCENT='#59d7b0'; WARN='#ffc582'
 
@@ -31,6 +32,8 @@ class Console:
         self.awareness=None
         self.session=SessionCounter()
         self.recorder=ReportRecorder()
+        self.archive=None
+        self.archive_error=''
         root.title('AstraSentinel | Operations Console'); root.configure(bg=BG)
         root.geometry(f'{min(1420,root.winfo_screenwidth()-50)}x{min(850,root.winfo_screenheight()-90)}')
         root.minsize(980,620); root.protocol('WM_DELETE_WINDOW',self.close)
@@ -112,28 +115,44 @@ class Console:
             self.awareness=AwarenessPanel(self.root,self.close_awareness,self.review_counts,self.export_session,self.toggle_recording)
         else:
             self.awareness.window.lift()
+    def begin_archive(self):
+        self.archive=None
+        self.archive_error=''
+        self.recorder=ReportRecorder()
+        try:
+            self.archive=SessionArchive(self.session)
+            self.recorder=self.archive.recorder
+        except OSError as exc:
+            self.archive_error='Could not create session folder: '+str(exc)
+            self.server.log(self.archive_error)
+    def finish_archive(self,now,reason):
+        self.session.finish(now,reason)
+        if self.archive is not None and self.archive.session_id==self.session.session_id and not self.archive.finished:
+            try:
+                self.archive.finish(self.session,now)
+            except (OSError,ValueError,RuntimeError) as exc:
+                self.archive_error='Could not finalize archive: '+str(exc)
+                self.server.log(self.archive_error)
     def export_session(self):
         parent=self.awareness.window if self.awareness else self.root
-        if self.session.started is None:
-            messagebox.showinfo('Export','No session has started.',parent=parent); return
-        path=filedialog.asksaveasfilename(parent=parent,defaultextension='.csv',filetypes=[('CSV','*.csv')],
-                    initialfile='session_'+self.session.session_id+'.csv')
-        if not path: return
+        if self.archive is None:
+            messagebox.showinfo('Export',self.archive_error or 'No session folder yet.',parent=parent); return
         try:
-            write_csv(path,[self.recorder.export_row(self.session,time.monotonic())])
-            messagebox.showinfo('Export','Session CSV saved.',parent=parent)
+            if self.session.active:
+                path=self.archive.save_active(self.session,time.monotonic())
+                messagebox.showinfo('Export','Current summary saved:\n'+str(path),parent=parent)
+            else:
+                messagebox.showinfo('Export',self.archive.status,parent=parent)
         except (OSError,ValueError) as exc:
             messagebox.showerror('Export',str(exc),parent=parent)
     def toggle_recording(self):
         parent=self.awareness.window if self.awareness else self.root
         if self.recorder.active:
             self.recorder.stop(self.session,time.monotonic()); return
-        if not self.session.active:
-            messagebox.showinfo('Record analytics','Connect fresh video first.',parent=parent); return
-        folder=filedialog.askdirectory(parent=parent,title='Choose folder for aggregate analytics MP4 and CSV')
-        if not folder: return
+        if not self.session.active or self.archive is None:
+            messagebox.showinfo('Record analytics',self.archive_error or 'Connect fresh video first.',parent=parent); return
         try:
-            self.recorder.start(self.session,time.monotonic(),folder)
+            self.recorder.start(self.session,time.monotonic(),self.archive.path)
         except (OSError,ValueError,RuntimeError) as exc:
             messagebox.showerror('Record analytics',str(exc),parent=parent)
     def review_counts(self):
@@ -177,8 +196,7 @@ class Console:
     def on_stop_server(self): self.disconnect(); self.server.stop(); self.last_check=-10
     def connect(self): self.frozen=None; self.feed.start(URL,self.mode.get()=='Low latency')
     def disconnect(self):
-        self.session.finish(time.monotonic(),'Disconnected by operator')
-        self.recorder.stop(self.session,time.monotonic())
+        self.finish_archive(time.monotonic(),'Disconnected by operator')
         self.frozen=None; self.detector.stop(); self.feed.stop()
     def sync_profile(self,*_):
         self.model.set(model_for_profile(self.model.get(), self.category.get()))
@@ -230,11 +248,13 @@ class Console:
         self.ai_status.config(text=ai,fg=WARN if ai.startswith('Error') else ACCENT); self.ai_device.config(text='Device: '+dev)
         if ai.startswith('Error') and self.last_ai_error!=ai: self.last_ai_error=ai; self.server.log('AI '+ai)
         valid=valid_result(raw,result,now)
-        if self.recorder.active and (status!='Live' or self.session.attempt!=attempt):
-            self.session.finish(now,'Stream ended or reader restarted')
-            self.recorder.stop(self.session,now)
+        if self.session.active and (status!='Live' or self.session.attempt!=attempt):
+            self.finish_archive(now,'Stream ended or reader restarted')
+        old_id=self.session.session_id
         self.session.update(now,live,attempt,result if valid and ai=='Detecting' else None,
                             self.category.get(),stream_open=status=='Live')
+        if self.session.active and self.session.session_id!=old_id:
+            self.begin_archive()
         self.recorder.tick(self.session,now)
         if self.frozen: item=self.frozen
         elif self.view.get()=='AI overlay' and valid: item=(('ai',result.attempt,result.sequence),result.image,result.received,result)
@@ -257,6 +277,7 @@ class Console:
                                   self.category.get(),live,bool(self.frozen),self.view.get()=='AI overlay')
             self.awareness.update_session(self.session.report(now))
             self.awareness.update_recording(self.recorder)
+            self.awareness.update_archive(self.archive_error or (self.archive.status if self.archive else 'No session folder'))
         self.view_note.config(text='FROZEN' if self.frozen else 'AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg=WARN if self.frozen else ACCENT)
         self.freeze_btn.config(text='Resume live' if self.frozen else 'Freeze displayed frame',state='normal' if item else 'disabled')
         self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+('  |  AI pending — showing raw feed' if live and self.view.get()=='AI overlay' and not valid and not self.frozen else ''),wraplength=max(200,size[0]))
@@ -283,8 +304,7 @@ class Console:
                 self.last_logs=entries; self.log_text.config(state='normal'); self.log_text.delete('1.0','end'); self.log_text.insert('end','\n'.join(f'{t}  {m}' for t,m in entries)); self.log_text.see('end'); self.log_text.config(state='disabled')
         self.root.after(30,self.tick)
     def close(self):
-        self.session.finish(time.monotonic(),'Console closed')
-        self.recorder.stop(self.session,time.monotonic())
+        self.finish_archive(time.monotonic(),'Console closed')
         self.closed=True; self.close_awareness(); self.detector.stop(); self.feed.stop(); self.root.withdraw()
         # Only owned server is stopped. Do not block Tk during process cleanup.
         def cleanup():

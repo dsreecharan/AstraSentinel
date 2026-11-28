@@ -54,6 +54,13 @@ class AwarenessPanel:
         self.record_status=self.label(session,'Not recording',9,MUTED)
         self.record_status.configure(wraplength=570)
         self.record_status.pack(fill='x',padx=10,pady=(0,6))
+        self.archive_status=self.label(session,'No session folder',9,MUTED)
+        self.archive_status.configure(wraplength=570)
+        self.archive_status.pack(fill='x',padx=10,pady=(0,6))
+
+    def update_archive(self,text):
+        if self.archive_status.cget('text')!=text:
+            self.archive_status.configure(text=text)
 
     def update_recording(self,recorder):
         self.record_btn.configure(text='Stop recording' if recorder.active else 'Record analytics',state='disabled' if recorder.worker and recorder.worker.is_alive() else 'normal')

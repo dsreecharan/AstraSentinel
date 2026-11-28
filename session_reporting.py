@@ -137,6 +137,7 @@ class ReportRecorder:
         self.rows=[]
         self.metadata={}
         self.session_id=None
+        self.recording_index=0
 
     def start(self,session,now,folder):
         if self.active or (self.worker and self.worker.is_alive()):
@@ -147,6 +148,7 @@ class ReportRecorder:
         if not exe:
             raise RuntimeError('FFmpeg not on PATH.')
         self.exe=exe
+        self.recording_index+=1
         self.folder=Path(folder)
         self.session_id=session.session_id
         self.started=now
@@ -154,7 +156,7 @@ class ReportRecorder:
         self.rows=[]
         self.metadata={'recording_start_utc':iso(utc_now()),'recording_stop_utc':None,
                        'recording_duration_seconds':None,'recording_report_file':None,
-                       'recording_snapshot_count':0}
+                       'recording_snapshot_count':0,'recording_segment':self.recording_index}
         self.active=True
         self.status='Recording aggregate replay'
         self.tick(session,now)
@@ -181,7 +183,7 @@ class ReportRecorder:
         if session.session_id==self.session_id:
             self.capture(session,now)
         rows=self.rows
-        name='analytics_'+self.session_id+'_'+self.metadata['recording_start_utc'].replace(':','-')
+        name=f'rec{self.recording_index:03d}'
         path=self.folder/(name+'.mp4')
         csv_path=self.folder/(name+'_timeline.csv')
         self.metadata.update(recording_stop_utc=iso(utc_now()),recording_duration_seconds=round(max(0,now-self.started),3),
@@ -200,6 +202,6 @@ class ReportRecorder:
 
     def export_row(self,session,now):
         row=session_row(session,now)
-        keys=('recording_start_utc','recording_stop_utc','recording_duration_seconds','recording_report_file','recording_snapshot_count')
+        keys=('recording_start_utc','recording_stop_utc','recording_duration_seconds','recording_report_file','recording_snapshot_count','recording_segment')
         row.update({k:self.metadata.get(k) if self.session_id==session.session_id else None for k in keys})
         return row
