@@ -115,6 +115,12 @@ class Console:
         self.imgsz=tk.StringVar(value='960'); self.conf=tk.StringVar(value='0.30'); self.fps=tk.StringVar(value='30'); self.precision=tk.StringVar(value='FP32')
         self.fields=[self.combo(right,'MODEL',self.model,['yolo11n.pt','yolo11s.pt','yolo11m.pt','yolo11l.pt','yolo11x.pt','yolov8n.pt']),self.combo(right,'COMPUTE',self.device,['CUDA GPU','Auto','CPU']),self.combo(right,'CLASSES',self.category,PROFILE_OPTIONS)]
         self.category.trace_add('write', self.sync_profile)
+        self.plate_mode=tk.StringVar(value='Off')
+        self.plate_mode_box=self.combo(right,'NUMBER PLATE INSPECTION',self.plate_mode,['Off','Authorized still image'])
+        self.plate_mode_box.bind('<<ComboboxSelected>>',lambda _:self.update_plate_button())
+        self.plate_open=self.button(right,'Open still inspection',self.open_plate_inspection)
+        self.plate_open.pack(fill='x',padx=12,pady=(4,2))
+        self.update_plate_button()
         pair=tk.Frame(right,bg=PANEL); pair.pack(fill='x',padx=6)
         a=tk.Frame(pair,bg=PANEL); a.pack(side='left',fill='x',expand=True); b=tk.Frame(pair,bg=PANEL); b.pack(side='left',fill='x',expand=True)
         self.fields.extend([self.combo(a,'SIZE',self.imgsz,['640','960','1280'],width=6),self.combo(b,'FPS CAP',self.fps,['5','10','15','30'],width=6),self.combo(a,'CONFIDENCE',self.conf,['0.15','0.20','0.25','0.30','0.35','0.50','0.65'],width=6),self.combo(b,'PRECISION',self.precision,['FP32','FP16'],width=6)])
@@ -135,6 +141,20 @@ class Console:
     def section(self,p,text): self.label(p,text,10,ACCENT,True).pack(anchor='w',padx=12,pady=(11,5))
     def combo(self,p,label,var,values,editable=False,width=18):
         self.label(p,label,8,MUTED,True).pack(anchor='w',padx=12,pady=(5,2)); c=ttk.Combobox(p,textvariable=var,values=values,state='normal' if editable else 'readonly',width=width); c.pack(fill='x',padx=12); return c
+    def update_plate_button(self):
+        idle=not any(t is not None and t.is_alive() for t in (self.feed.thread,self.detector.thread))
+        idle=idle and not self.context_worker.snapshot()[2]
+        enabled=idle and self.plate_mode.get()=='Authorized still image'
+        self.plate_open.configure(state='normal' if enabled else 'disabled')
+    def open_plate_inspection(self):
+        if self.plate_mode.get()!='Authorized still image': return
+        if any(t is not None and t.is_alive() for t in (self.feed.thread,self.detector.thread)) or self.context_worker.snapshot()[2]:
+            messagebox.showinfo('Still inspection','Disconnect video and stop both AI workers first.',parent=self.root); return
+        from dedicated_plate_inspector import DedicatedInspector
+        window=tk.Toplevel(self.root)
+        window.transient(self.root)
+        DedicatedInspector(window)
+        window.grab_set()
     def toggle_florence(self):
         _,_,active=self.context_worker.snapshot()
         if active: self.stop_florence()
@@ -311,6 +331,7 @@ class Console:
         self.recorder.tick(self.session,now)
         self.update_record_controls(live)
         fstate,fsample,factive=self.context_worker.snapshot()
+        self.update_plate_button()
         fvalid=ai=='Detecting' and florence_visible(fsample,raw,now)
         self.florence_toggle.configure(text='Stop Florence-2' if factive else 'Start Florence-2',state='normal' if factive or active else 'disabled')
         fw,fh=self.context_worker.input_size
