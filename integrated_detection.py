@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent
 from perception_profiles import ROAD_CLASSES, WORLD_PROFILE, FUSION_PROFILE, WORLD_MODEL, WORLD_PROMPTS, class_ids, model_for_profile, fps_for_profile
 from perception_fusion import Cadence, fuse
 from custom_vehicle_onnx import CUSTOM_MODEL, read_model_spec, vehicle_names
+from plate_redaction_onnx import RedactionBackend
 
 @dataclass(frozen=True)
 class Settings:
@@ -44,6 +45,7 @@ class Result:
     model_times: tuple = ()
     secondary_state: str = ''
     frame_data: bytes | None = None
+    redacted_preview: bool = False
 
 
 def annotate(frame, detections):
@@ -186,8 +188,10 @@ class FusionBackend:
 
 
 def build_backend(config):
-    if config.model == CUSTOM_MODEL and config.category != 'People + vehicles':
-        raise ValueError('Select People + vehicles for the custom ONNX model.')
+    if config.model == CUSTOM_MODEL:
+        if config.category != 'People + vehicles':
+            raise ValueError('Select the default profile for the redaction preview.')
+        return RedactionBackend(ROOT / CUSTOM_MODEL,config)
     return FusionBackend(config) if config.category == FUSION_PROFILE else YoloBackend(config)
 
 
@@ -231,8 +235,13 @@ class Detector:
                     self.stop_event.wait(min(.005, max(.001, next_run-now)) if now<next_run else .005); continue
                 last=frame.sequence; next_run=now+1/max(1,fps_for_profile(config.max_fps, config.category))
                 started=time.perf_counter()
-                detections=tuple(backend.predict(frame))
-                image=annotate(frame,detections)
+                redacted=isinstance(backend,RedactionBackend)
+                if redacted:
+                    detections=()
+                    image=backend.render(frame,WIDTH,HEIGHT)
+                else:
+                    detections=tuple(backend.predict(frame))
+                    image=annotate(frame,detections)
                 elapsed=(time.perf_counter()-started)*1000
                 done=time.monotonic()
                 rate=1/(done-prev_done) if prev_done is not None and done>prev_done else 0.
@@ -245,7 +254,7 @@ class Detector:
                     self._set('Waiting for fresh video / inference too slow',clear=True); continue
                 with self.lock:
                     self.result=Result(frame.sequence,attempt,frame.received,image,detections,elapsed,rate,
-                                       tuple(getattr(backend,'model_times',())),getattr(backend,'secondary_state',''),frame.data)
+                                       tuple(getattr(backend,'model_times',())),getattr(backend,'secondary_state',''),None if redacted else frame.data,redacted)
                     self.status='Detecting'
                     self.device=backend.description
         except Exception as exc:

@@ -145,6 +145,8 @@ class Console:
     def combo(self,p,label,var,values,editable=False,width=18):
         self.label(p,label,8,MUTED,True).pack(anchor='w',padx=12,pady=(5,2)); c=ttk.Combobox(p,textvariable=var,values=values,state='normal' if editable else 'readonly',width=width); c.pack(fill='x',padx=12); return c
     def change_target_mode(self):
+        if self.model.get()==CUSTOM_MODEL:
+            self.stop_target(); return
         if self.plate_mode.get()=='Off':
             self.target_worker.stop()
             return
@@ -163,6 +165,7 @@ class Console:
         if active: self.stop_florence()
         else: self.start_florence()
     def start_florence(self):
+        if self.model.get()==CUSTOM_MODEL: return
         # Background inference must never change the operator's live view.
         self.context_worker.start()
     def stop_florence(self):
@@ -229,7 +232,11 @@ class Console:
         self.detector.stop(); self.feed.stop()
     def on_model_selected(self,event=None):
         if self.model.get()==CUSTOM_MODEL:
-            self.category.set('People + vehicles'); self.device.set('CPU'); self.precision.set('FP32'); self.fps.set('5')
+            self.stop_florence(); self.stop_target()
+            self.category.set('People + vehicles'); self.device.set('CPU'); self.precision.set('FP32'); self.fps.set('5'); self.imgsz.set('608')
+            self.view.set('AI overlay'); self.displayed=None; self.render_key=None
+        elif self.imgsz.get()=='608':
+            self.imgsz.set('640')
     def sync_profile(self,*_):
         self.model.set(model_for_profile(self.model.get(), self.category.get()))
         if self.category.get()==WORLD_PROFILE:
@@ -243,6 +250,8 @@ class Console:
     def stop_ai(self): self.stop_florence(); self.stop_target(); self.detector.stop()
     def change_view(self): self.render_key=None
     def save(self):
+        if self.model.get()==CUSTOM_MODEL:
+            messagebox.showinfo('Redaction preview','Experimental redaction preview is not an anonymization guarantee; snapshot export is disabled in this mode.',parent=self.root); return
         item=self.displayed
         if item is None: return
         img=item[1]; path=filedialog.asksaveasfilename(defaultextension='.png',filetypes=[('PNG','*.png')],initialfile=time.strftime('flight_%Y%m%d_%H%M%S.png'))
@@ -321,8 +330,10 @@ class Console:
         self.start_server.config(state='disabled' if owned or self.port else 'normal'); self.stop_server.config(state='normal' if owned else 'disabled')
         self.connect_btn.config(state='disabled' if reader else 'normal'); self.disconnect_btn.config(state='normal' if reader else 'disabled')
         self.ai_start.config(state='disabled' if active else 'normal'); self.ai_stop.config(state='normal' if active else 'disabled')
+        privacy_mode=self.model.get()==CUSTOM_MODEL
         for i,field in enumerate(self.fields):
-            field.config(state='disabled' if active or (i==0 and self.category.get()==WORLD_PROFILE) else 'readonly')
+            field.config(state='disabled' if active or (privacy_mode and i in (1,2,3,5,6)) or (i==0 and self.category.get()==WORLD_PROFILE) else 'readonly')
+        self.plate_mode_box.configure(state='disabled' if privacy_mode else 'readonly')
         self.badge.config(text='LIVE' if live else status.upper(),fg=ACCENT if live else WARN)
         self.ai_status.config(text=ai,fg=WARN if ai.startswith('Error') else ACCENT); self.ai_device.config(text='Device: '+dev)
         if ai.startswith('Error') and self.last_ai_error!=ai: self.last_ai_error=ai; self.server.log('AI '+ai)
@@ -330,7 +341,7 @@ class Console:
         if self.session.active and (status!='Live' or self.session.attempt!=attempt):
             self.finish_archive(now,'Stream ended or reader restarted')
         old_id=self.session.session_id
-        self.session.update(now,live,attempt,result if valid and ai=='Detecting' else None,
+        self.session.update(now,live,attempt,result if valid and ai=='Detecting' and not privacy_mode and not getattr(result,'redacted_preview',False) else None,
                             self.category.get(),stream_open=status=='Live')
         if self.session.active and self.session.session_id!=old_id:
             self.begin_archive()
@@ -344,7 +355,7 @@ class Console:
         if tvalid: target_note+=f' | {tsample.ms:.0f} ms | '+('Target found' if tsample.found else 'No target')
         self.target_note.configure(text=target_note)
         fvalid=ai=='Detecting' and florence_visible(fsample,raw,now)
-        self.florence_toggle.configure(text='Stop Florence-2' if factive else 'Start Florence-2',state='normal' if factive or active else 'disabled')
+        self.florence_toggle.configure(text='Stop Florence-2' if factive else 'Start Florence-2',state='normal' if not privacy_mode and (factive or active) else 'disabled')
         fw,fh=self.context_worker.input_size
         note=f'{fstate}\nInput: {fw} x {fh}'
         if fvalid:
@@ -355,9 +366,11 @@ class Console:
         sample_current=fvalid and 0<=now-fsample.primary.received<=1.0
         if not sample_current or self.view.get()!='Combined sample':
             self.combined_key=None; self.combined_image=None
-        target_shown=tvalid and self.view.get()=='Combined sample'
-        combined=not target_mode and use_combined_sample(self.view.get(),sample_current)
-        if target_shown:
+        target_shown=not privacy_mode and tvalid and self.view.get()=='Combined sample'
+        combined=not privacy_mode and not target_mode and use_combined_sample(self.view.get(),sample_current)
+        if privacy_mode:
+            item=(('redacted',result.attempt,result.sequence),result.image,result.received,None) if valid and ai=='Detecting' and getattr(result,'redacted_preview',False) else None
+        elif target_shown:
             primary=tsample.primary
             item=(('target',primary.attempt,primary.sequence,primary.received),tsample.image,primary.received,primary)
         elif combined:
@@ -366,7 +379,7 @@ class Console:
             if self.combined_key!=sample_key:
                 self.combined_image=render_sample(fsample); self.combined_key=sample_key
             item=(('combined',*sample_key),self.combined_image,primary.received,primary)
-        elif self.view.get() in ('AI overlay','Combined sample') and valid: item=(('ai',result.attempt,result.sequence),result.image,result.received,result)
+        elif self.view.get() in ('AI overlay','Combined sample') and valid and not getattr(result,'redacted_preview',False): item=(('ai',result.attempt,result.sequence),result.image,result.received,result)
         elif live:
             key=('raw',attempt,frame.sequence)
             img=self.displayed[1] if self.displayed and self.displayed[0]==key else Image.frombytes('RGB',(WIDTH,HEIGHT),frame.data)
@@ -385,7 +398,7 @@ class Console:
                 self.photo=ImageTk.PhotoImage(img); target.create_image(size[0]//2,size[1]//2,image=self.photo)
                 if self.full_canvas is not None and combined:
                     target.create_text(12,12,anchor='nw',text='COMBINED SAMPLE',fill='#c084fc',font=('Segoe UI',12,'bold'))
-            else: target.create_text(size[0]//2,size[1]//2,text='NO FRESH VIDEO\nConnect DJI GO 4 to the local RTMP server',fill=MUTED,font=('Segoe UI',13),justify='center',width=max(100,size[0]-35))
+            else: target.create_text(size[0]//2,size[1]//2,text='WAITING FOR REDACTION PREVIEW' if privacy_mode else 'NO FRESH VIDEO\nConnect DJI GO 4 to the local RTMP server',fill=MUTED,font=('Segoe UI',13),justify='center',width=max(100,size[0]-35))
             self.render_key=key
         self.draw_watermark(target,size,item)
         layout_width=max(1,self.canvas.winfo_width())
@@ -399,8 +412,8 @@ class Console:
             wrap=max(180,layout_width-20)
             if widget.cget('text')!=text or int(widget.cget('wraplength'))!=wrap:
                 widget.configure(text=text,wraplength=wrap)
-        self.view_note.config(text='LIVE TARGET TEST' if target_shown else 'COMBINED SAMPLE' if combined else 'AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg='#c084fc' if combined else ACCENT)
-        self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+('  |  AI pending — showing raw feed' if live and self.view.get()!='Raw video' and not valid and not combined else ''),wraplength=max(200,layout_width))
+        self.view_note.config(text='BEST-EFFORT REDACTION PREVIEW' if privacy_mode else 'LIVE TARGET TEST' if target_shown else 'COMBINED SAMPLE' if combined else 'AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg='#c084fc' if combined else ACCENT)
+        self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+('  |  Redaction only; misses possible' if privacy_mode else '  |  AI pending — showing raw feed' if live and self.view.get()!='Raw video' and not valid and not combined else ''),wraplength=max(200,layout_width))
         values={'DECODE FPS':f'{decode:.1f}' if live else '—','AI FPS':f'{result.rate:.1f}' if valid else '—','AI WORK ms':f'{result.elapsed_ms:.1f}' if valid else '—','LOCAL AGE':f'{(now-item[2])*1000:.0f} ms' if item else '—','OBJECTS':str(len(shown_result.detections)) if shown_result else '—'}
         for k,v in values.items(): self.metrics[k].config(text=v)
         # Counts always correspond to displayed annotated frame, not a newer raw frame.
@@ -417,7 +430,7 @@ class Console:
                 self.ai_device.config(text='Device: '+dev+'\n'+timings+'\n'+extra[:180])
             people=sum(d.label=='person' for d in shown_result.detections); vehicles=sum(d.label in ROAD_CLASSES and d.label!='person' for d in shown_result.detections)
             self.summary.config(text=f'People {people}  |  Vehicles {vehicles}\n{len(shown_result.detections)} candidates')
-        else: self.summary.config(text='No annotated frame displayed')
+        else: self.summary.config(text='Privacy preview only; no object counts' if privacy_mode else 'No annotated frame displayed')
         if now-self.last_log_time>.5:
             self.last_log_time=now; entries=tuple(sorted(self.server.get_logs()+logs,key=lambda x:x[0])[-30:])
             if entries!=self.last_logs:
