@@ -26,6 +26,8 @@ def valid_result(raw, result, now):
             and 0<=now-result.received<=1.0)
 
 class Console:
+    record_label='Record CSV'
+    recorder_factory=ReportRecorder
     def __init__(self, root, feed=None, server=None, detector=None):
         self.root=root; self.feed=feed or Feed(); self.server=server or Server()
         self.detector=detector or Detector(self.feed)
@@ -37,7 +39,7 @@ class Console:
         self.context_worker=ContextWorker(self.feed,self.detector)
         self.combined_key=None; self.combined_image=None
         self.session=SessionCounter()
-        self.recorder=ReportRecorder()
+        self.recorder=self.recorder_factory()
         self.archive=None
         self.archive_error=''
         self.last_recorded_archive=None
@@ -76,7 +78,7 @@ class Console:
         self.button(left,'Save displayed snapshot',self.save).pack(fill='x',padx=12,pady=(0,4))
         self.button(left,'Feed fullscreen  F11',self.fullscreen).pack(fill='x',padx=12)
         self.section(left,'03  /  RECORDING')
-        self.record_btn=self.button(left,'Record analytics',self.toggle_recording,True); self.record_btn.pack(fill='x',padx=12,pady=(0,3))
+        self.record_btn=self.button(left,self.record_label,self.toggle_recording,True); self.record_btn.pack(fill='x',padx=12,pady=(0,3))
         self.record_note=self.label(left,'Connect video to record',9); self.record_note.pack(fill='x',padx=12)
         self.record_note.configure(wraplength=208)
         self.section(left,'04  /  FLORENCE-2')
@@ -147,9 +149,9 @@ class Console:
     def begin_archive(self):
         self.archive=None
         self.archive_error=''
-        self.recorder=ReportRecorder()
+        self.recorder=self.recorder_factory()
         try:
-            self.archive=SessionArchive(self.session)
+            self.archive=SessionArchive(self.session,recorder_factory=self.recorder_factory)
             self.recorder=self.archive.recorder
         except OSError as exc:
             self.archive_error='Could not create session folder: '+str(exc)
@@ -167,16 +169,16 @@ class Console:
         if self.recorder.active:
             self.recorder.stop(self.session,time.monotonic()); return
         if not self.session.active or self.archive is None:
-            messagebox.showinfo('Record analytics',self.archive_error or 'Connect fresh video first.',parent=parent); return
+            messagebox.showinfo(self.record_label,self.archive_error or 'Connect fresh video first.',parent=parent); return
         try:
             self.recorder.start(self.session,time.monotonic(),self.archive.path)
             self.last_recorded_archive=self.archive
         except (OSError,ValueError,RuntimeError) as exc:
-            messagebox.showerror('Record analytics',str(exc),parent=parent)
+            messagebox.showerror(self.record_label,str(exc),parent=parent)
     def update_record_controls(self,live):
         rec=self.recorder
         busy=bool(rec.worker and rec.worker.is_alive())
-        self.record_btn.configure(text='Stop recording' if rec.active else 'Record analytics',
+        self.record_btn.configure(text='Stop recording' if rec.active else self.record_label,
                                   bg=WARN if rec.active else ACCENT,
                                   state='normal' if rec.active or (live and self.session.active and self.archive is not None and not busy) else 'disabled')
         note,path=split_recording_note(recording_note(self.archive,self.last_recorded_archive,live,self.archive_error))

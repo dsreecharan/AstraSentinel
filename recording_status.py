@@ -16,7 +16,7 @@ def recording_note(current, last_recorded, live, error=''):
     elif recorder.active or recorder.recording_index:
         status = recorder.status
     else:
-        status = 'Ready to record analytics' if live else 'Waiting for video'
+        status = 'Ready to record' if live else 'Waiting for video'
     # The automatic archive's path changes only after final folder rename.
     # Keep actual path visible even on an encoding or finalization error.
     return status + '\nFolder: ' + str(archive.path)

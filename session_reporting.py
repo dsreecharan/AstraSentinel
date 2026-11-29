@@ -1,4 +1,4 @@
-"""Explicit aggregate CSV export and generated analytics replay (no camera frames)."""
+"""Aggregate CSV recording; legacy generated replay renderer retained for tests."""
 import csv
 from datetime import datetime, timezone
 from pathlib import Path
@@ -148,10 +148,6 @@ class ReportRecorder:
             raise RuntimeError('Recording or finalization already active.')
         if not session.active:
             raise ValueError('Connect fresh video first.')
-        exe=shutil.which('ffmpeg')
-        if not exe:
-            raise RuntimeError('FFmpeg not on PATH.')
-        self.exe=exe
         self.recording_index+=1
         self.folder=Path(folder)
         self.session_id=session.session_id
@@ -162,7 +158,7 @@ class ReportRecorder:
                        'recording_duration_seconds':None,'recording_report_file':None,
                        'recording_snapshot_count':0,'recording_segment':self.recording_index}
         self.active=True
-        self.status='Recording aggregate replay'
+        self.status='Recording CSV timeline'
         self.tick(session,now)
 
     def tick(self,session,now):
@@ -194,17 +190,20 @@ class ReportRecorder:
         csv_path=self.folder/(name+'_timeline.csv')
         self.metadata.update(recording_stop_utc=iso(utc_now()),recording_duration_seconds=round(max(0,now-self.started),3),
                              recording_snapshot_count=len(rows))
-        self.status='Finalizing analytics replay'
+        self.status='Finalizing recording'
         def work():
             try:
                 write_csv(csv_path,rows)
-                encode_replay(self.exe,path,rows)
-                self.metadata['recording_report_file']=path.name
-                self.status='Saved: '+path.name
+                self.metadata['recording_report_file']=self.finish_video(path)
+                self.status='Saved: '+(self.metadata['recording_report_file'] or csv_path.name)
             except Exception as exc:
                 self.status='Recording export failed: '+str(exc)
         self.worker=threading.Thread(target=work,daemon=False)
         self.worker.start()
+
+    def finish_video(self,path):
+        # Normal monitoring never saves video; demo recorder overrides this.
+        return None
 
     def export_row(self,session,now):
         row=session_row(session,now)

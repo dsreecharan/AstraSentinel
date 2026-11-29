@@ -24,13 +24,13 @@ def session_stem(session):
 
 class SessionArchive:
     """Stable staging directory while running, renamed after all writers finish."""
-    def __init__(self,session,root=ARCHIVE_ROOT):
+    def __init__(self,session,root=ARCHIVE_ROOT,recorder_factory=ReportRecorder):
         self.root=Path(root)
         self.session_id=session.session_id
         self.path=self.root/('ACTIVE_'+session.started_wall.astimezone().strftime('%Y-%m-%d_%H-%M-%S')+'_'+self.session_id)
         self.root.mkdir(parents=True,exist_ok=True)
         self.path.mkdir(exist_ok=False)
-        self.recorder=ReportRecorder()
+        self.recorder=recorder_factory()
         self.status='Session folder: '+self.path.name
         self.worker=None
         self.finished=False
