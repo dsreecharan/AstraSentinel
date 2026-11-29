@@ -16,6 +16,7 @@ from session_archive import SessionArchive
 from recording_status import recording_note
 from florence_overlay import ContextWorker, visible as florence_visible, render_sample
 from preview_layout import fit_video_size, use_combined_sample, split_recording_note
+from time_watermark import preview_lines
 
 BG='#101720'; PANEL='#1a2532'; LINE='#344456'; FG='#e9eff6'; MUTED='#a0afbf'; ACCENT='#59d7b0'; WARN='#ffc582'
 
@@ -31,6 +32,7 @@ class Console:
         self.closed=False; self.port=False; self.last_check=-10; self.check_busy=False
         self.full_window=None; self.full_canvas=None; self.photo=None; self.render_key=None; self.displayed=None
         self.diagnostics_open=False
+        self.watermark_key=None
         self.last_logs=None; self.last_table=None; self.last_log_time=0; self.last_ai_error=None
         self.context_worker=ContextWorker(self.feed,self.detector)
         self.combined_key=None; self.combined_image=None
@@ -254,6 +256,27 @@ class Console:
             self.render_key=None
             self.root.focus_set()
         return 'break'
+    def draw_watermark(self,target,size,item):
+        lines=preview_lines(self.session,self.recorder,item[2]) if item else ()
+        key=(str(target),size,lines)
+        if key==self.watermark_key:
+            return
+        target.delete('watermark')
+        self.watermark_key=key
+        if not lines:
+            return
+        vw,vh=fit_video_size(item[1].size,size)
+        # Anchor within the displayed image, not its letterbox.
+        if vw<170 or vh<90:
+            return
+        right=(size[0]+vw)//2-8
+        bottom=(size[1]+vh)//2-8
+        font=('Consolas',max(8,min(15,vw//65)))
+        label=target.create_text(right-6,bottom-5,anchor='se',text='\n'.join(lines),
+                                 justify='right',font=font,fill='white',tags='watermark')
+        x1,y1,x2,y2=target.bbox(label)
+        bg=target.create_rectangle(x1-5,y1-4,x2+5,y2+4,fill='#101720',outline='',tags='watermark')
+        target.tag_lower(bg,label)
     def check_listener(self):
         try: self.port=listening()
         finally: self.check_busy=False
@@ -312,7 +335,7 @@ class Console:
         size=(max(1,target.winfo_width()),max(1,target.winfo_height()))
         key=(str(target),item[0] if item else 'empty',size)
         if key!=self.render_key:
-            target.delete('all'); self.photo=None
+            target.delete('all'); self.photo=None; self.watermark_key=None
             if item:
                 source=item[1]
                 dimensions=fit_video_size(source.size,size)
@@ -322,6 +345,7 @@ class Console:
                     target.create_text(12,12,anchor='nw',text='COMBINED SAMPLE',fill='#c084fc',font=('Segoe UI',12,'bold'))
             else: target.create_text(size[0]//2,size[1]//2,text='NO FRESH VIDEO\nConnect DJI GO 4 to the local RTMP server',fill=MUTED,font=('Segoe UI',13),justify='center',width=max(100,size[0]-35))
             self.render_key=key
+        self.draw_watermark(target,size,item)
         layout_width=max(1,self.canvas.winfo_width())
         shown_result=item[3] if item else None
         frame_line=frame_text(shown_result if combined or (valid and shown_result is result) else None,

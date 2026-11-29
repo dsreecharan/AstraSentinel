@@ -9,6 +9,7 @@ import threading
 import time
 
 from PIL import Image, ImageDraw, ImageFont
+from time_watermark import report_lines
 
 MAX_SECONDS=3600
 WIDTH,HEIGHT=960,540
@@ -84,8 +85,11 @@ def dashboard(row):
         v=row.get(k)
         return 'N/A' if v is None else str(v)
     text(32,24,'ASTRASENTINEL / AGGREGATE SESSION REPLAY',30,'#59d7b0')
-    text(32,70,'Report time (UTC): '+row['recording_sample_utc'],20)
-    text(32,102,'Recording elapsed: '+val('recording_elapsed_seconds')+' s  |  Session: '+val('duration_seconds')+' s',20)
+    # Recorded sample time, never encoding/playback time.
+    for y,line in zip((70,102),report_lines(row)):
+        try: font=ImageFont.truetype('arial.ttf',20)
+        except OSError: font=ImageFont.load_default(size=20)
+        draw.text((928,y),line,font=font,fill='#e9eff6',anchor='ra')
     for x,prefix,label in [(32,'human','HUMAN OBSERVATIONS'),(496,'vehicle','VEHICLE OBSERVATIONS')]:
         draw.rounded_rectangle((x,154,x+432,340),radius=15,fill='#1a2532')
         text(x+16,170,label,22,'#a0afbf')
@@ -173,7 +177,9 @@ class ReportRecorder:
 
     def capture(self,session,now):
         row=session_row(session,now)
-        row.update(recording_sample_utc=iso(utc_now()),recording_elapsed_seconds=round(now-self.started,3))
+        stamp=utc_now()
+        row.update(recording_sample_utc=iso(stamp),recording_sample_local=iso(stamp.astimezone()),
+                   recording_elapsed_seconds=round(now-self.started,3))
         self.rows.append(row)
 
     def stop(self,session,now):
