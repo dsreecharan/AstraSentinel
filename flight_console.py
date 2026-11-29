@@ -17,6 +17,7 @@ from recording_status import recording_note
 from florence_overlay import ContextWorker, visible as florence_visible, render_sample
 from preview_layout import fit_video_size, use_combined_sample, split_recording_note
 from time_watermark import preview_lines
+from live_target_test import TargetWorker, target_current
 
 BG='#101720'; PANEL='#1a2532'; LINE='#344456'; FG='#e9eff6'; MUTED='#a0afbf'; ACCENT='#59d7b0'; WARN='#ffc582'
 
@@ -39,6 +40,7 @@ class Console:
         self.last_logs=None; self.last_table=None; self.last_log_time=0; self.last_ai_error=None
         self.context_worker=self.context_worker_factory(self.feed,self.detector)
         self.combined_key=None; self.combined_image=None
+        self.target_worker=TargetWorker(self.feed,self.detector)
         self.session=SessionCounter()
         self.recorder=self.recorder_factory()
         self.archive=None
@@ -116,11 +118,10 @@ class Console:
         self.fields=[self.combo(right,'MODEL',self.model,['yolo11n.pt','yolo11s.pt','yolo11m.pt','yolo11l.pt','yolo11x.pt','yolov8n.pt']),self.combo(right,'COMPUTE',self.device,['CUDA GPU','Auto','CPU']),self.combo(right,'CLASSES',self.category,PROFILE_OPTIONS)]
         self.category.trace_add('write', self.sync_profile)
         self.plate_mode=tk.StringVar(value='Off')
-        self.plate_mode_box=self.combo(right,'NUMBER PLATE INSPECTION',self.plate_mode,['Off','Authorized still image'])
-        self.plate_mode_box.bind('<<ComboboxSelected>>',lambda _:self.update_plate_button())
-        self.plate_open=self.button(right,'Open still inspection',self.open_plate_inspection)
-        self.plate_open.pack(fill='x',padx=12,pady=(4,2))
-        self.update_plate_button()
+        self.plate_mode_box=self.combo(right,'LIVE TEST TARGET',self.plate_mode,['Off','Fictional marker test'])
+        self.plate_mode_box.bind('<<ComboboxSelected>>',lambda _:self.change_target_mode())
+        self.target_note=self.label(right,'Off',8,MUTED); self.target_note.configure(wraplength=225)
+        self.target_note.pack(fill='x',padx=12,pady=(3,2))
         pair=tk.Frame(right,bg=PANEL); pair.pack(fill='x',padx=6)
         a=tk.Frame(pair,bg=PANEL); a.pack(side='left',fill='x',expand=True); b=tk.Frame(pair,bg=PANEL); b.pack(side='left',fill='x',expand=True)
         self.fields.extend([self.combo(a,'SIZE',self.imgsz,['640','960','1280'],width=6),self.combo(b,'FPS CAP',self.fps,['5','10','15','30'],width=6),self.combo(a,'CONFIDENCE',self.conf,['0.15','0.20','0.25','0.30','0.35','0.50','0.65'],width=6),self.combo(b,'PRECISION',self.precision,['FP32','FP16'],width=6)])
@@ -141,20 +142,20 @@ class Console:
     def section(self,p,text): self.label(p,text,10,ACCENT,True).pack(anchor='w',padx=12,pady=(11,5))
     def combo(self,p,label,var,values,editable=False,width=18):
         self.label(p,label,8,MUTED,True).pack(anchor='w',padx=12,pady=(5,2)); c=ttk.Combobox(p,textvariable=var,values=values,state='normal' if editable else 'readonly',width=width); c.pack(fill='x',padx=12); return c
-    def update_plate_button(self):
-        idle=not any(t is not None and t.is_alive() for t in (self.feed.thread,self.detector.thread))
-        idle=idle and not self.context_worker.snapshot()[2]
-        enabled=idle and self.plate_mode.get()=='Authorized still image'
-        self.plate_open.configure(state='normal' if enabled else 'disabled')
-    def open_plate_inspection(self):
-        if self.plate_mode.get()!='Authorized still image': return
-        if any(t is not None and t.is_alive() for t in (self.feed.thread,self.detector.thread)) or self.context_worker.snapshot()[2]:
-            messagebox.showinfo('Still inspection','Disconnect video and stop both AI workers first.',parent=self.root); return
-        from dedicated_plate_inspector import DedicatedInspector
-        window=tk.Toplevel(self.root)
-        window.transient(self.root)
-        DedicatedInspector(window)
-        window.grab_set()
+    def change_target_mode(self):
+        if self.plate_mode.get()=='Off':
+            self.target_worker.stop()
+            return
+        if not messagebox.askyesno('Controlled target test','Use only the printed fictional test marker in a controlled area. No registration recognition or collection is performed.',parent=self.root):
+            self.plate_mode.set('Off')
+            return
+        if not self.target_worker.start():
+            self.plate_mode.set('Off')
+            return
+        self.view.set('Combined sample'); self.render_key=None
+    def stop_target(self):
+        self.plate_mode.set('Off')
+        self.target_worker.stop()
     def toggle_florence(self):
         _,_,active=self.context_worker.snapshot()
         if active: self.stop_florence()
@@ -222,7 +223,7 @@ class Console:
     def connect(self): self.feed.start(URL,self.mode.get()=='Low latency')
     def disconnect(self):
         self.finish_archive(time.monotonic(),'Disconnected by operator')
-        self.stop_florence()
+        self.stop_florence(); self.stop_target()
         self.detector.stop(); self.feed.stop()
     def sync_profile(self,*_):
         self.model.set(model_for_profile(self.model.get(), self.category.get()))
@@ -234,7 +235,7 @@ class Console:
         if self.precision.get()=='FP16' and self.device.get()=='CPU': messagebox.showwarning('Precision','FP16 requires CUDA. Select FP32 for CPU.'); return
         self.view.set('AI overlay'); self.last_ai_error=None
         self.detector.start(Settings(self.model.get(),self.device.get(),float(self.conf.get()),int(self.imgsz.get()),int(self.fps.get()),self.category.get(),self.precision.get()=='FP16'))
-    def stop_ai(self): self.stop_florence(); self.detector.stop()
+    def stop_ai(self): self.stop_florence(); self.stop_target(); self.detector.stop()
     def change_view(self): self.render_key=None
     def save(self):
         item=self.displayed
@@ -331,7 +332,12 @@ class Console:
         self.recorder.tick(self.session,now)
         self.update_record_controls(live)
         fstate,fsample,factive=self.context_worker.snapshot()
-        self.update_plate_button()
+        tstate,tsample=self.target_worker.snapshot()
+        target_mode=self.plate_mode.get()!='Off'
+        tvalid=target_mode and ai=='Detecting' and target_current(tsample,raw,now)
+        target_note=tstate if target_mode else 'Off'
+        if tvalid: target_note+=f' | {tsample.ms:.0f} ms | '+('Target found' if tsample.found else 'No target')
+        self.target_note.configure(text=target_note)
         fvalid=ai=='Detecting' and florence_visible(fsample,raw,now)
         self.florence_toggle.configure(text='Stop Florence-2' if factive else 'Start Florence-2',state='normal' if factive or active else 'disabled')
         fw,fh=self.context_worker.input_size
@@ -344,8 +350,12 @@ class Console:
         sample_current=fvalid and 0<=now-fsample.primary.received<=1.0
         if not sample_current or self.view.get()!='Combined sample':
             self.combined_key=None; self.combined_image=None
-        combined=use_combined_sample(self.view.get(),sample_current)
-        if combined:
+        target_shown=tvalid and self.view.get()=='Combined sample'
+        combined=not target_mode and use_combined_sample(self.view.get(),sample_current)
+        if target_shown:
+            primary=tsample.primary
+            item=(('target',primary.attempt,primary.sequence,primary.received),tsample.image,primary.received,primary)
+        elif combined:
             primary=fsample.primary
             sample_key=(primary.attempt,primary.sequence,primary.received)
             if self.combined_key!=sample_key:
@@ -375,16 +385,16 @@ class Console:
         self.draw_watermark(target,size,item)
         layout_width=max(1,self.canvas.winfo_width())
         shown_result=item[3] if item else None
-        frame_line=frame_text(shown_result if combined or (valid and shown_result is result) else None,
+        frame_line=frame_text(shown_result if target_shown or combined or (valid and shown_result is result) else None,
                               self.category.get(),live,self.view.get()!='Raw video')
-        if combined:
+        if target_shown or combined:
             frame_line='Sampled YOLO observations | '+frame_line
         session_line=session_text(self.session,now)
         for widget,text in ((self.frame_observations,frame_line),(self.session_observations,session_line)):
             wrap=max(180,layout_width-20)
             if widget.cget('text')!=text or int(widget.cget('wraplength'))!=wrap:
                 widget.configure(text=text,wraplength=wrap)
-        self.view_note.config(text='COMBINED SAMPLE' if combined else 'AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg='#c084fc' if combined else ACCENT)
+        self.view_note.config(text='LIVE TARGET TEST' if target_shown else 'COMBINED SAMPLE' if combined else 'AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg='#c084fc' if combined else ACCENT)
         self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+('  |  AI pending — showing raw feed' if live and self.view.get()!='Raw video' and not valid and not combined else ''),wraplength=max(200,layout_width))
         values={'DECODE FPS':f'{decode:.1f}' if live else '—','AI FPS':f'{result.rate:.1f}' if valid else '—','AI WORK ms':f'{result.elapsed_ms:.1f}' if valid else '—','LOCAL AGE':f'{(now-item[2])*1000:.0f} ms' if item else '—','OBJECTS':str(len(shown_result.detections)) if shown_result else '—'}
         for k,v in values.items(): self.metrics[k].config(text=v)
@@ -410,7 +420,7 @@ class Console:
         self.root.after(30,self.tick)
     def close(self):
         self.finish_archive(time.monotonic(),'Console closed')
-        self.closed=True; self.exit_fullscreen(); self.context_worker.stop(); self.detector.stop(); self.feed.stop(); self.root.withdraw()
+        self.closed=True; self.exit_fullscreen(); self.stop_target(); self.context_worker.stop(); self.detector.stop(); self.feed.stop(); self.root.withdraw()
         # Only owned server is stopped. Do not block Tk during process cleanup.
         def cleanup():
             self.feed.close(); self.server.stop()
