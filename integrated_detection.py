@@ -13,6 +13,7 @@ from integrated_feed import WIDTH, HEIGHT
 ROOT = Path(__file__).resolve().parent
 from perception_profiles import ROAD_CLASSES, WORLD_PROFILE, FUSION_PROFILE, WORLD_MODEL, WORLD_PROMPTS, class_ids, model_for_profile, fps_for_profile
 from perception_fusion import Cadence, fuse
+from custom_pt import CUSTOM_PT, CUSTOM_PROFILE, validated_names
 
 @dataclass(frozen=True)
 class Settings:
@@ -80,9 +81,14 @@ class YoloBackend:
             raise RuntimeError('CUDA unavailable in this Python environment. Check NVIDIA driver and CUDA-enabled PyTorch, or select CPU.')
         self.device = 0 if cuda and config.device != 'CPU' else 'cpu'
         self.description = ('CUDA: '+torch.cuda.get_device_name(0)) if self.device == 0 else 'CPU (no CUDA acceleration)'
-        # Only official model names exposed in the UI. Local weights are preferred.
+        self.custom = config.model == CUSTOM_PT
+        if self.custom and config.category != CUSTOM_PROFILE:
+            raise ValueError('Select People + vehicles for trained.pt.')
+        # Local weights are preferred. The custom file must exist locally.
         model_name = model_for_profile(config.model, config.category)
         local = ROOT / model_name
+        if self.custom and not local.is_file():
+            raise FileNotFoundError(f'Place {CUSTOM_PT} in {ROOT}')
         source = str(local) if local.is_file() else model_name
         self.experimental = config.category == WORLD_PROFILE
         if self.experimental:
@@ -92,7 +98,14 @@ class YoloBackend:
             self.classes = None
         else:
             self.model = YOLO(source)
-            self.classes = class_ids(self.model.names, config.category)
+            if self.custom:
+                if self.model.task != 'detect':
+                    raise ValueError('trained.pt must be an Ultralytics detection checkpoint.')
+                self.custom_names = validated_names(self.model.names)
+                self.classes = list(self.custom_names)
+                self.description += ' | Custom PT'
+            else:
+                self.classes = class_ids(self.model.names, config.category)
         self.description += ' | Experimental World' if self.experimental else ''
 
     def predict(self, frame):
@@ -110,13 +123,19 @@ class YoloBackend:
         if self.device == 0 and not actual.startswith('cuda'):
             raise RuntimeError(f'Requested CUDA but active predictor is {actual}')
         self.description = f'{actual} | {"FP16" if self.cfg.half and self.device == 0 else "FP32"}' + (' | Experimental World' if self.experimental else '')
-        source = 'World' if self.experimental else 'COCO'
+        source = 'Custom PT' if self.custom else 'World' if self.experimental else 'COCO'
+        if self.custom:
+            if validated_names(r.names) != self.custom_names:
+                raise RuntimeError('Custom checkpoint class metadata changed during inference.')
+            self.description += ' | Custom PT'
         if r.boxes is None:
             self.model_times = ((source,(time.perf_counter()-start)*1000),)
             return ()
         boxes = r.boxes.xyxy.detach().cpu().tolist()
         scores = r.boxes.conf.detach().cpu().tolist()
         classes = r.boxes.cls.detach().cpu().tolist()
+        if self.custom and any(c != int(c) or int(c) not in self.custom_names for c in classes):
+            raise RuntimeError('Custom checkpoint returned an unexpected class index.')
         detections = tuple(Detection(tuple(b),str(r.names[int(c)]),float(s),source) for b,s,c in zip(boxes,scores,classes))
         self.model_times = ((source,(time.perf_counter()-start)*1000),)
         return detections
@@ -165,6 +184,8 @@ class FusionBackend:
 
 
 def build_backend(config):
+    if config.model == CUSTOM_PT and config.category != CUSTOM_PROFILE:
+        raise ValueError('trained.pt supports the People + vehicles profile only.')
     return FusionBackend(config) if config.category == FUSION_PROFILE else YoloBackend(config)
 
 
