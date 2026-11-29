@@ -113,7 +113,7 @@ class Console:
         self.section(right,'05  /  AI PERCEPTION')
         self.model=tk.StringVar(value='yolo11s.pt'); self.device=tk.StringVar(value='CUDA GPU'); self.category=tk.StringVar(value='People + vehicles')
         self.imgsz=tk.StringVar(value='960'); self.conf=tk.StringVar(value='0.30'); self.fps=tk.StringVar(value='30'); self.precision=tk.StringVar(value='FP32')
-        self.fields=[self.combo(right,'MODEL',self.model,['yolo11s.pt','yolo11n.pt','yolo11m.pt','yolov8n.pt']),self.combo(right,'COMPUTE',self.device,['CUDA GPU','Auto','CPU']),self.combo(right,'CLASSES',self.category,PROFILE_OPTIONS)]
+        self.fields=[self.combo(right,'MODEL',self.model,['yolo11n.pt','yolo11s.pt','yolo11m.pt','yolo11l.pt','yolo11x.pt','yolov8n.pt']),self.combo(right,'COMPUTE',self.device,['CUDA GPU','Auto','CPU']),self.combo(right,'CLASSES',self.category,PROFILE_OPTIONS)]
         self.category.trace_add('write', self.sync_profile)
         pair=tk.Frame(right,bg=PANEL); pair.pack(fill='x',padx=6)
         a=tk.Frame(pair,bg=PANEL); a.pack(side='left',fill='x',expand=True); b=tk.Frame(pair,bg=PANEL); b.pack(side='left',fill='x',expand=True)
