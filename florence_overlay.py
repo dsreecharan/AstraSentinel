@@ -14,7 +14,7 @@ from integrated_feed import WIDTH, HEIGHT, CREATE_FLAGS, read_exact
 
 SIZE = (64, 36)
 NBYTES = SIZE[0]*SIZE[1]*3
-INTERVAL = 2.0
+INTERVAL = 5.0
 MAX_AGE = 3.0
 ROOT = Path(__file__).resolve().parent
 # Exact labels only; do not transmit free-form model output.

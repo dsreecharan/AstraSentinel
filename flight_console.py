@@ -15,6 +15,7 @@ from session_reporting import ReportRecorder
 from session_archive import SessionArchive
 from recording_status import recording_note
 from florence_overlay import ContextWorker, visible as florence_visible, render_sample
+from preview_layout import fit_video_size, use_combined_sample, split_recording_note
 
 BG='#101720'; PANEL='#1a2532'; LINE='#344456'; FG='#e9eff6'; MUTED='#a0afbf'; ACCENT='#59d7b0'; WARN='#ffc582'
 
@@ -28,7 +29,8 @@ class Console:
         self.root=root; self.feed=feed or Feed(); self.server=server or Server()
         self.detector=detector or Detector(self.feed)
         self.closed=False; self.port=False; self.last_check=-10; self.check_busy=False
-        self.full=False; self.photo=None; self.render_key=None; self.displayed=None
+        self.full_window=None; self.full_canvas=None; self.photo=None; self.render_key=None; self.displayed=None
+        self.diagnostics_open=False
         self.last_logs=None; self.last_table=None; self.last_log_time=0; self.last_ai_error=None
         self.context_worker=ContextWorker(self.feed,self.detector)
         self.combined_key=None; self.combined_image=None
@@ -70,23 +72,23 @@ class Console:
         self.disconnect_btn=self.button(left,'Disconnect video',self.disconnect); self.disconnect_btn.pack(fill='x',padx=12)
         self.section(left,'02  /  VIEW TOOLS')
         self.button(left,'Save displayed snapshot',self.save).pack(fill='x',padx=12,pady=(0,4))
-        self.button(left,'Fullscreen  F11',self.fullscreen).pack(fill='x',padx=12)
+        self.button(left,'Feed fullscreen  F11',self.fullscreen).pack(fill='x',padx=12)
+        self.section(left,'03  /  RECORDING')
+        self.record_btn=self.button(left,'Record analytics',self.toggle_recording,True); self.record_btn.pack(fill='x',padx=12,pady=(0,3))
+        self.record_note=self.label(left,'Connect video to record',9); self.record_note.pack(fill='x',padx=12)
+        self.record_note.configure(wraplength=208)
+        self.section(left,'04  /  FLORENCE-2')
+        self.florence_toggle=self.button(left,'Start Florence-2',self.toggle_florence); self.florence_toggle.pack(fill='x',padx=12,pady=(0,3))
+        self.florence_note=self.label(left,'Stopped',9,'#c084fc'); self.florence_note.pack(fill='x',padx=12)
+        self.florence_note.configure(wraplength=208)
         self.label(left,'Monitoring only.\nPilot with RC / DJI GO 4.',9).pack(side='bottom',anchor='w',padx=12,pady=10)
         top=tk.Frame(center,bg=PANEL); top.pack(fill='x')
         self.view=tk.StringVar(value='AI overlay')
         for choice in ('Raw video','AI overlay','Combined sample'):
             tk.Radiobutton(top,text=choice,value=choice,variable=self.view,command=self.change_view,bg=PANEL,fg=FG,selectcolor=LINE,activebackground=PANEL,activeforeground=FG,indicatoron=False,bd=0,padx=12,pady=8).pack(side='left',padx=3,pady=4)
         self.view_note=self.label(top,'WAITING',9,ACCENT,True); self.view_note.pack(side='right',padx=10)
-        recording_bar=tk.Frame(center,bg=PANEL); recording_bar.pack(fill='x',pady=(3,0))
-        self.record_btn=self.button(recording_bar,'Record analytics',self.toggle_recording,True); self.record_btn.pack(side='left',padx=5,pady=4)
-        self.record_note=self.label(recording_bar,'Connect video to record',9); self.record_note.pack(side='left',padx=8,fill='x',expand=True)
-        self.record_note.configure(wraplength=420)
-        florence_bar=tk.Frame(center,bg=PANEL); florence_bar.pack(fill='x',pady=(3,0))
-        self.florence_start=self.button(florence_bar,'Start Florence-2',self.start_florence); self.florence_start.pack(side='left',padx=5,pady=4)
-        self.florence_stop=self.button(florence_bar,'Stop Florence-2',self.stop_florence); self.florence_stop.pack(side='left',padx=4,pady=4)
-        self.florence_note=self.label(florence_bar,'Florence-2: stopped',9,'#c084fc'); self.florence_note.pack(side='left',padx=8,fill='x',expand=True)
-        self.florence_note.configure(wraplength=350)
-        self.canvas=tk.Canvas(center,bg='#090e15',highlightthickness=0); self.canvas.pack(fill='both',expand=True)
+        self.canvas=tk.Canvas(center,bg='#090e15',highlightthickness=0,width=1,height=1); self.canvas.pack(fill='both',expand=True)
+        self.canvas.bind('<Double-Button-1>',self.fullscreen)
         self.detail=self.label(center,'Waiting for drone stream',9); self.detail.pack(fill='x',pady=5)
         metrics=tk.Frame(center,bg=BG); metrics.pack(fill='x',pady=(0,7)); self.metrics={}
         for i,key in enumerate(('DECODE FPS','AI FPS','AI WORK ms','LOCAL AGE','OBJECTS')):
@@ -95,10 +97,15 @@ class Console:
         observations=tk.Frame(center,bg=PANEL); observations.pack(fill='x',pady=(0,5))
         self.frame_observations=self.label(observations,'Frame observations | Waiting for AI',9); self.frame_observations.pack(fill='x',padx=8,pady=(4,1))
         self.session_observations=self.label(observations,'Session totals | Waiting for video',9,FG); self.session_observations.pack(fill='x',padx=8,pady=(1,4))
+        path_bar=tk.Frame(center,bg=PANEL); path_bar.pack(fill='x',pady=(0,3))
+        self.label(path_bar,'Storage',8).pack(side='left',padx=6)
+        self.record_path=tk.StringVar(value='')
+        tk.Entry(path_bar,textvariable=self.record_path,state='readonly',readonlybackground=PANEL,fg=MUTED,relief='flat',font=('Consolas',8),width=1).pack(side='left',fill='x',expand=True,padx=(0,5),ipady=2)
         logs_head=tk.Frame(center,bg=PANEL); logs_head.pack(fill='x'); self.label(logs_head,'DIAGNOSTICS',9,ACCENT,True).pack(side='left',padx=9)
         self.button(logs_head,'Copy',self.copy_logs).pack(side='right',padx=4,pady=2)
-        self.log_text=tk.Text(center,height=4,bg=PANEL,fg=MUTED,font=('Consolas',9),relief='flat',state='disabled',wrap='word'); self.log_text.pack(fill='x')
-        self.section(right,'03  /  AI PERCEPTION')
+        self.diag_btn=self.button(logs_head,'Show logs',self.toggle_diagnostics); self.diag_btn.pack(side='right',padx=4,pady=2)
+        self.log_text=tk.Text(center,height=4,bg=PANEL,fg=MUTED,font=('Consolas',9),relief='flat',state='disabled',wrap='word')
+        self.section(right,'05  /  AI PERCEPTION')
         self.model=tk.StringVar(value='yolo11s.pt'); self.device=tk.StringVar(value='CUDA GPU'); self.category=tk.StringVar(value='People + vehicles')
         self.imgsz=tk.StringVar(value='960'); self.conf=tk.StringVar(value='0.30'); self.fps=tk.StringVar(value='30'); self.precision=tk.StringVar(value='FP32')
         self.fields=[self.combo(right,'MODEL',self.model,['yolo11s.pt','yolo11n.pt','yolo11m.pt','yolov8n.pt']),self.combo(right,'COMPUTE',self.device,['CUDA GPU','Auto','CPU']),self.combo(right,'CLASSES',self.category,PROFILE_OPTIONS)]
@@ -110,7 +117,7 @@ class Console:
         self.ai_stop=self.button(right,'Stop AI',self.stop_ai); self.ai_stop.pack(fill='x',padx=12)
         self.ai_status=self.label(right,'Idle',9,ACCENT,True); self.ai_status.config(wraplength=226); self.ai_status.pack(anchor='w',padx=12,pady=(5,0))
         self.ai_device=self.label(right,'Device: —',9); self.ai_device.config(wraplength=226); self.ai_device.pack(anchor='w',padx=12)
-        self.section(right,'04  /  FRAME DETECTIONS')
+        self.section(right,'06  /  FRAME DETECTIONS')
         self.summary=self.label(right,'No current detections',9,FG,True); self.summary.config(wraplength=230); self.summary.pack(anchor='w',padx=12,pady=(0,4))
         table_frame=tk.Frame(right,bg=PANEL); table_frame.pack(fill='both',expand=True,padx=12,pady=(0,8))
         self.table=ttk.Treeview(table_frame,columns=('class','count','conf'),show='headings',height=4)
@@ -123,9 +130,13 @@ class Console:
     def section(self,p,text): self.label(p,text,10,ACCENT,True).pack(anchor='w',padx=12,pady=(11,5))
     def combo(self,p,label,var,values,editable=False,width=18):
         self.label(p,label,8,MUTED,True).pack(anchor='w',padx=12,pady=(5,2)); c=ttk.Combobox(p,textvariable=var,values=values,state='normal' if editable else 'readonly',width=width); c.pack(fill='x',padx=12); return c
+    def toggle_florence(self):
+        _,_,active=self.context_worker.snapshot()
+        if active: self.stop_florence()
+        else: self.start_florence()
     def start_florence(self):
-        if self.context_worker.start():
-            self.view.set('Combined sample'); self.render_key=None
+        # Background inference must never change the operator's live view.
+        self.context_worker.start()
     def stop_florence(self):
         self.context_worker.stop()
         self.combined_key=None; self.combined_image=None
@@ -166,9 +177,11 @@ class Console:
         self.record_btn.configure(text='Stop recording' if rec.active else 'Record analytics',
                                   bg=WARN if rec.active else ACCENT,
                                   state='normal' if rec.active or (live and self.session.active and self.archive is not None and not busy) else 'disabled')
-        note=recording_note(self.archive,self.last_recorded_archive,live,self.archive_error)
+        note,path=split_recording_note(recording_note(self.archive,self.last_recorded_archive,live,self.archive_error))
         if self.record_note.cget('text')!=note:
             self.record_note.configure(text=note)
+        if self.record_path.get()!=path:
+            self.record_path.set(path)
     def refresh_ips(self):
         ips=local_ips(); self.ipbox['values']=ips
         if ips and self.ip.get() not in ips: self.ip.set(ips[0])
@@ -209,8 +222,38 @@ class Console:
         try: text=DIAGNOSTIC_FILE.read_text(encoding='utf-8',errors='replace')[-60000:]
         except OSError: text=''
         status,device,_=self.detector.snapshot(); self.root.clipboard_clear(); self.root.clipboard_append(text+'\nAI: '+status+' | '+device)
-    def fullscreen(self,event=None): self.full=not self.full; self.root.attributes('-fullscreen',self.full)
-    def exit_fullscreen(self,event=None): self.full=False; self.root.attributes('-fullscreen',False)
+    def toggle_diagnostics(self):
+        self.diagnostics_open=not self.diagnostics_open
+        if self.diagnostics_open:
+            self.log_text.pack(fill='x')
+        else:
+            self.log_text.pack_forget()
+        self.diag_btn.configure(text='Hide logs' if self.diagnostics_open else 'Show logs')
+    def fullscreen(self,event=None):
+        if self.full_window is not None:
+            self.exit_fullscreen()
+            return 'break'
+        window=tk.Toplevel(self.root,bg='#090e15')
+        window.title('AstraSentinel | Feed fullscreen')
+        window.attributes('-fullscreen',True)
+        window.protocol('WM_DELETE_WINDOW',self.exit_fullscreen)
+        window.bind('<Escape>',self.exit_fullscreen)
+        window.bind('<F11>',self.fullscreen)
+        self.full_window=window
+        self.full_canvas=tk.Canvas(window,bg='#090e15',highlightthickness=0,width=1,height=1)
+        self.full_canvas.pack(fill='both',expand=True)
+        self.full_canvas.bind('<Double-Button-1>',self.fullscreen)
+        self.full_canvas.focus_set()
+        self.render_key=None
+        return 'break'
+    def exit_fullscreen(self,event=None):
+        if self.full_window is not None:
+            window=self.full_window
+            self.full_window=None; self.full_canvas=None
+            window.destroy()
+            self.render_key=None
+            self.root.focus_set()
+        return 'break'
     def check_listener(self):
         try: self.port=listening()
         finally: self.check_busy=False
@@ -243,16 +286,15 @@ class Console:
         self.update_record_controls(live)
         fstate,fsample,factive=self.context_worker.snapshot()
         fvalid=ai=='Detecting' and florence_visible(fsample,raw,now)
-        self.florence_start.configure(state='normal' if not factive and active else 'disabled')
-        self.florence_stop.configure(state='normal' if factive else 'disabled')
-        note='Florence-2: '+fstate
+        self.florence_toggle.configure(text='Stop Florence-2' if factive else 'Start Florence-2',state='normal' if factive or active else 'disabled')
+        note=fstate
         if fvalid:
-            note+=f' | {len(fsample.boxes)} environmental candidates | {fsample.ms:.0f} ms'
+            note+=f'\n{len(fsample.boxes)} candidates | {fsample.ms:.0f} ms'
         if self.florence_note.cget('text')!=note:
             self.florence_note.configure(text=note)
         if not fvalid or self.view.get()!='Combined sample':
             self.combined_key=None; self.combined_image=None
-        combined=self.view.get()=='Combined sample' and fvalid
+        combined=use_combined_sample(self.view.get(),fvalid)
         if combined:
             primary=fsample.primary
             sample_key=(primary.attempt,primary.sequence,primary.received)
@@ -266,13 +308,21 @@ class Console:
             item=(key,img,frame.received,None)
         else: item=None
         self.displayed=item
-        size=(max(1,self.canvas.winfo_width()),max(1,self.canvas.winfo_height())); key=(item[0] if item else 'empty',size)
+        target=self.full_canvas if self.full_canvas is not None else self.canvas
+        size=(max(1,target.winfo_width()),max(1,target.winfo_height()))
+        key=(str(target),item[0] if item else 'empty',size)
         if key!=self.render_key:
-            self.canvas.delete('all'); self.photo=None
+            target.delete('all'); self.photo=None
             if item:
-                img=item[1].copy(); img.thumbnail(size,Image.Resampling.BILINEAR); self.photo=ImageTk.PhotoImage(img); self.canvas.create_image(size[0]//2,size[1]//2,image=self.photo)
-            else: self.canvas.create_text(size[0]//2,size[1]//2,text='NO FRESH VIDEO\nConnect DJI GO 4 to the local RTMP server',fill=MUTED,font=('Segoe UI',13),justify='center',width=max(100,size[0]-35))
+                source=item[1]
+                dimensions=fit_video_size(source.size,size)
+                img=source if source.size==dimensions else source.resize(dimensions,Image.Resampling.BILINEAR)
+                self.photo=ImageTk.PhotoImage(img); target.create_image(size[0]//2,size[1]//2,image=self.photo)
+                if self.full_canvas is not None and combined:
+                    target.create_text(12,12,anchor='nw',text='COMBINED SAMPLE',fill='#c084fc',font=('Segoe UI',12,'bold'))
+            else: target.create_text(size[0]//2,size[1]//2,text='NO FRESH VIDEO\nConnect DJI GO 4 to the local RTMP server',fill=MUTED,font=('Segoe UI',13),justify='center',width=max(100,size[0]-35))
             self.render_key=key
+        layout_width=max(1,self.canvas.winfo_width())
         shown_result=item[3] if item else None
         frame_line=frame_text(shown_result if combined or (valid and shown_result is result) else None,
                               self.category.get(),live,self.view.get()!='Raw video')
@@ -280,11 +330,11 @@ class Console:
             frame_line='Sampled YOLO observations | '+frame_line
         session_line=session_text(self.session,now)
         for widget,text in ((self.frame_observations,frame_line),(self.session_observations,session_line)):
-            wrap=max(180,size[0]-20)
+            wrap=max(180,layout_width-20)
             if widget.cget('text')!=text or int(widget.cget('wraplength'))!=wrap:
                 widget.configure(text=text,wraplength=wrap)
         self.view_note.config(text='COMBINED SAMPLE' if combined else 'AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg='#c084fc' if combined else ACCENT)
-        self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+('  |  AI pending — showing raw feed' if live and self.view.get()!='Raw video' and not valid and not combined else ''),wraplength=max(200,size[0]))
+        self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+('  |  AI pending — showing raw feed' if live and self.view.get()!='Raw video' and not valid and not combined else ''),wraplength=max(200,layout_width))
         values={'DECODE FPS':f'{decode:.1f}' if live else '—','AI FPS':f'{result.rate:.1f}' if valid else '—','AI WORK ms':f'{result.elapsed_ms:.1f}' if valid else '—','LOCAL AGE':f'{(now-item[2])*1000:.0f} ms' if item else '—','OBJECTS':str(len(shown_result.detections)) if shown_result else '—'}
         for k,v in values.items(): self.metrics[k].config(text=v)
         # Counts always correspond to displayed annotated frame, not a newer raw frame.
@@ -309,7 +359,7 @@ class Console:
         self.root.after(30,self.tick)
     def close(self):
         self.finish_archive(time.monotonic(),'Console closed')
-        self.closed=True; self.context_worker.stop(); self.detector.stop(); self.feed.stop(); self.root.withdraw()
+        self.closed=True; self.exit_fullscreen(); self.context_worker.stop(); self.detector.stop(); self.feed.stop(); self.root.withdraw()
         # Only owned server is stopped. Do not block Tk during process cleanup.
         def cleanup():
             self.feed.close(); self.server.stop()
