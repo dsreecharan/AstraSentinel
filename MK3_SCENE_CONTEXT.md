@@ -1,52 +1,44 @@
-# MK-III — Experimental Florence-2 scene context
+# MK-III — Inline Florence environmental overlay
 
-This branch starts at MK-III 68d2d45, not either SDK or the MK-II
-completion branch. No changes to FFmpeg, model profiles, existing
-analytics recording, CSV schema or session folder behavior.
+Replaces the separate Scene Context window with Start Florence-2 /
+Stop Florence-2 controls above the main canvas and a Combined sample
+view. Start the existing YOLO detector first, then enable Florence
+explicitly. The raw and normal AI overlay modes remain available.
+Both workers run independently; the combined view is sampled, not a
+30 FPS Florence detector. Each Florence request uses the raw pixels
+from the exact latest completed YOLO result, reduced to 64x36 before
+leaving the main process. The parent retains only the latest result
+and at most one in-flight/latest sampled frame, no history or queue.
+The existing pinned cached Florence model runs the documented
+object detection task (<OD>) in the isolated .venv-vlm process.
+The parser permits only broad environmental labels and valid coarse
+boxes, capped at 16; no OCR, identifiers, free-form labels or captions.
+Coarse resolution reduces detail but is not a guarantee of anonymity.
+The purple boxes are experimental unverified candidates with no
+fabricated confidence scores.
 
-Launch the normal integrated console, connect video, and open
-**Scene context** in the Diagnostics toolbar. Click Start context
-explicitly. The separate window reports broad, unverified categories
-(sky, vegetation, built structures, road-like surface, water, indoor-like
-setting), never raw captions, OCR, vehicle identifiers, individual
-records or location inference. Categories are simple word matches from
-a generated caption, not calibrated classifications. No suggestions
-does not mean a scene is empty or safe.
+The combined sample shows the exact annotated YOLO frame used for
+the Florence inference, not a newer live frame. It is held only while
+fresh (up to 3 seconds from receipt, and while current feed is fresh
+and reader attempt matches); otherwise the canvas falls back to normal
+YOLO output or raw video. The frame age and COMBINED SAMPLE label
+distinguish it from continuous preview. Inline frame counts refer to
+the displayed YOLO boxes, not the extra environmental candidates.
+Primary AI FPS continues to measure the primary worker. Session
+sampling remains independent of the combined view and uses the
+latest normal detector results. Existing aggregate MP4/CSV recording,
+folder naming, automatic saving, and controls are unchanged. The
+ordinary manual snapshot retains its previous behavior of saving the
+displayed image. No Florence detections are automatically recorded.
 
-The existing reader supplies only its latest frame; parent reduces
-1280x720 RGB to 64x36 before sending pixels to a local subprocess in
-the existing .venv-vlm. Coarse resolution reduces detail but is not
-an anonymity guarantee. No raw caption leaves the worker, and the new
-feature does not write frames, captions or results to disk. Existing
-snapshot tools and aggregate recordings retain their prior behavior.
-No registration or OCR tasks are used.
-
-Worker starts only by explicit request, uses the pinned cached
-Florence model and CUDA BF16 (FP32 fallback if unsupported), no
-remote code, network model downloads or additional packages.
-One request at a time, at least two seconds between submissions;
-no queue. Old results are hidden after five seconds, after reader
-attempt changes or when fresh video is unavailable. Stop, close
-panel, disconnect and close console terminate the owned subprocess.
-Startup timeout 90 seconds; request timeout 15 seconds while the
-panel is open. Worker stderr is suppressed; failure is reported
-generically in the panel, not as a reason to restart the feed.
-The existing feed and detector do not depend on this process.
-
-## Validation
-
-From CMD in repository root:
-```cmd
-.venv\Scripts\python.exe -m unittest discover -v
-"Run Integrated Flight Monitor.bat"
-```
-
-Expected 84 unit tests (76 expected on MK-III + 8 new). No model
-inference or GUI acceptance test is performed by the new unit tests.
-Validate live preview, start/stop context, stale feed handling, and
-the existing analytics MP4/CSV session exports on Windows. Compare
-decode and AI FPS before and after enabling context. Concurrent
-GPU load and actual category accuracy remain unverified. Use a
-controlled non-identifying scene for acceptance; no automatic
-registration recognition is implemented. This is an experimental
-feature, not a safety or incident decision system.
+One request at a time, at least two seconds between submissions,
+startup timeout 90s, request timeout 15s. Stop AI, stop Florence,
+disconnect or close terminate the worker. No model downloads or new
+packages. The old popup code and tests are replaced by the inline
+overlay module and twelve tests (eight previous tests removed).
+Expected 101 tests given the previous expected 97-test suite.
+Unit tests exercise allowlist, geometry, stale rejection, protocol
+and rendering, not actual Florence inference or Tk. Validate using a
+controlled non-identifying scene; accuracy of coarse environmental
+boxes and simultaneous GPU performance are unverified. Do not treat
+this as an incident or safety determination system.

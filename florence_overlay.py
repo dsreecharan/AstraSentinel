@@ -1,36 +1,58 @@
-"""Opt-in, coarse environmental context. No OCR, identity, tracking or exports."""
+"""Opt-in coarse environmental boxes on the same sampled YOLO frame."""
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
-import re
+import math
 import subprocess
 import sys
 import threading
 import time
 
-from PIL import Image
+from PIL import Image, ImageDraw
 from integrated_feed import WIDTH, HEIGHT, CREATE_FLAGS, read_exact
 
 SIZE = (64, 36)
 NBYTES = SIZE[0]*SIZE[1]*3
 INTERVAL = 2.0
-MAX_AGE = 5.0
+MAX_AGE = 3.0
 ROOT = Path(__file__).resolve().parent
-CATEGORIES = {
-    'Sky': ('sky', 'cloud', 'clouds'),
-    'Vegetation': ('tree', 'trees', 'grass', 'vegetation', 'forest', 'plants'),
-    'Built structures': ('building', 'buildings', 'house', 'houses', 'architecture'),
-    'Road-like surface': ('road', 'street', 'pavement', 'highway'),
-    'Water': ('water', 'river', 'lake', 'sea', 'ocean'),
-    'Indoor-like setting': ('room', 'indoors', 'interior'),
+# Exact labels only; do not transmit free-form model output.
+LABELS = {
+    'tree':'Tree', 'trees':'Tree', 'building':'Building', 'buildings':'Building',
+    'house':'Building', 'houses':'Building', 'grass':'Grass', 'field':'Field',
+    'road':'Road', 'street':'Road', 'sky':'Sky', 'cloud':'Cloud', 'clouds':'Cloud',
+    'water':'Water', 'lake':'Water', 'river':'Water', 'mountain':'Mountain',
+    'mountains':'Mountain',
 }
+ALLOWED = frozenset(LABELS.values())
+MAX_BOXES = 16
 
 
-def scene_categories(caption):
-    # A restricted vocabulary of unverified model suggestions, not a classifier.
-    words = set(re.findall(r'[a-z]+', caption.lower())) if isinstance(caption, str) else set()
-    return tuple(name for name, terms in CATEGORIES.items() if words.intersection(terms))
+def valid_box(box):
+    return (isinstance(box,(list,tuple)) and len(box)==4
+            and all(type(v) in (int,float) and math.isfinite(v) for v in box)
+            and 0 <= box[0] < box[2] <= SIZE[0]
+            and 0 <= box[1] < box[3] <= SIZE[1]
+            and box[2]-box[0]>=4 and box[3]-box[1]>=4)
+
+
+def environmental_boxes(parsed):
+    if not isinstance(parsed,dict):
+        raise ValueError('Invalid object detection response')
+    boxes,labels=parsed.get('bboxes'),parsed.get('labels')
+    if not isinstance(boxes,list) or not isinstance(labels,list) or len(boxes)!=len(labels):
+        raise ValueError('Invalid object detection arrays')
+    out=[]
+    for box,label in zip(boxes,labels):
+        name=LABELS.get(label.strip().lower()) if isinstance(label,str) else None
+        if name and valid_box(box):
+            item=(name,tuple(box))
+            if item not in out:
+                out.append(item)
+        if len(out)>=MAX_BOXES:
+            break
+    return tuple(out)
 
 
 def coarse_frame(data):
@@ -47,36 +69,59 @@ def decode_message(line):
         raise ValueError('Invalid worker schema')
     if value == {'ready': True}:
         return None
-    if set(value) != {'categories'}:
+    if set(value) != {'boxes'}:
         raise ValueError('Unexpected worker message')
-    cats = value['categories']
-    if (not isinstance(cats,list) or len(cats)>len(CATEGORIES)
-            or any(not isinstance(c,str) or c not in CATEGORIES for c in cats)
-            or len(set(cats)) != len(cats)):
-        raise ValueError('Unrecognized worker categories')
-    return tuple(cats)
+    rows=value['boxes']
+    if not isinstance(rows,list) or len(rows)>MAX_BOXES:
+        raise ValueError('Invalid worker boxes')
+    out=[]
+    for row in rows:
+        if (not isinstance(row,list) or len(row)!=2 or not isinstance(row[0],str)
+                or row[0] not in ALLOWED or not valid_box(row[1])):
+            raise ValueError('Unrecognized worker box')
+        out.append((row[0],tuple(row[1])))
+    return tuple(out)
 
 
 @dataclass(frozen=True)
 class Context:
-    attempt: int
-    sequence: int
-    received: float
-    categories: tuple
+    primary: object
+    boxes: tuple
     ms: float
 
 
 def visible(result, raw, now):
     status, _, frame, _, attempt, _, _ = raw
-    return (result is not None and status == 'Live' and frame is not None
-            and attempt == result.attempt and frame.sequence >= result.sequence
-            and 0 <= now-frame.received <= 1
-            and 0 <= now-result.received <= MAX_AGE)
+    if result is None:
+        return False
+    p=result.primary
+    return (status=='Live' and frame is not None and attempt==p.attempt
+            and frame.sequence>=p.sequence and 0<=now-frame.received<=1
+            and 0<=now-p.received<=MAX_AGE)
+
+
+def render_sample(result):
+    # Draw on the exact annotated frame that supplied the coarse pixels.
+    image=result.primary.image.copy()
+    draw=ImageDraw.Draw(image)
+    sx,sy=image.width/SIZE[0],image.height/SIZE[1]
+    for label,box in result.boxes:
+        x1,y1,x2,y2=box
+        coords=(round(x1*sx),round(y1*sy),min(image.width-1,round(x2*sx)),
+                min(image.height-1,round(y2*sy)))
+        draw.rectangle(coords,outline='#c084fc',width=3)
+        text=label+' [Florence]'
+        lx,ly=coords[0],max(0,coords[1]-22)
+        b=draw.textbbox((lx+3,ly+2),text)
+        draw.rectangle((lx,ly,min(image.width-1,b[2]+4),min(image.height-1,b[3]+4)),fill='#c084fc')
+        draw.text((lx+3,ly+2),text,fill='#101720')
+    return image
 
 
 class ContextWorker:
-    def __init__(self, feed):
+    def __init__(self, feed, detector):
         self.feed = feed
+        self.detector = detector
         self.lock = threading.Lock()
         self.event = threading.Event()
         self.thread = None
@@ -111,7 +156,7 @@ class ContextWorker:
         with self.lock:
             expired = self.deadline is not None and time.monotonic() > self.deadline
         if expired:
-            self.stop('Error: context worker timed out')
+            self.stop('Error: Florence worker timed out')
         with self.lock:
             return self.status, self.result, bool(self.thread and self.thread.is_alive())
 
@@ -147,32 +192,41 @@ class ContextWorker:
                             self.status, self.result = 'Waiting for fresh video', None
                     self.event.wait(.2)
                     continue
-                if frame.sequence == last_sequence:
+                ai, _, primary = self.detector.snapshot()
+                if (ai!='Detecting' or primary is None or primary.frame_data is None
+                        or primary.attempt!=attempt or primary.sequence>frame.sequence
+                        or not 0<=now-primary.received<=1):
+                    with self.lock:
+                        if not self.event.is_set():
+                            self.status, self.result = 'Waiting for fresh YOLO frame', None
                     self.event.wait(.2)
                     continue
-                last_sequence = frame.sequence
+                if primary.sequence == last_sequence:
+                    self.event.wait(.2)
+                    continue
+                last_sequence = primary.sequence
                 with self.lock:
                     if self.event.is_set():
                         break
                     self.deadline = now+15
-                    self.status = 'Analyzing coarse scene'
-                payload = coarse_frame(frame.data)
+                    self.status = 'Analyzing sampled frame'
+                payload = coarse_frame(primary.frame_data)
                 proc.stdin.write(payload)
                 proc.stdin.flush()
-                cats = decode_message(proc.stdout.readline(4097))
-                if cats is None:
+                boxes = decode_message(proc.stdout.readline(4097))
+                if boxes is None:
                     raise ValueError('Unexpected ready message')
                 ms = (time.monotonic()-now)*1000
                 with self.lock:
                     if self.event.is_set():
                         break
-                    self.result = Context(attempt,frame.sequence,frame.received,cats,ms)
-                    self.status, self.deadline = 'Experimental suggestions', None
+                    self.result = Context(primary,boxes,ms)
+                    self.status, self.deadline = 'Experimental object candidates', None
                 self.event.wait(max(0., INTERVAL-(time.monotonic()-now)))
         except (OSError, ValueError, RuntimeError):
             with self.lock:
                 if not self.event.is_set():
-                    self.status = 'Error: context worker unavailable or invalid response'
+                    self.status = 'Error: Florence worker unavailable or invalid response'
                     self.result = None
         finally:
             if proc is not None:
@@ -189,7 +243,7 @@ class ContextWorker:
 
 
 def worker():
-    # Stdout is reserved for a tiny allowlisted protocol. No raw captions leave
+    # Stdout is reserved for a tiny allowlisted protocol. No free-form labels leave
     # the process. The input is always a coarse 64x36 RGB scene.
     from contextlib import redirect_stdout
     protocol = sys.stdout
@@ -214,18 +268,18 @@ def worker():
             if payload is None:
                 return
             image = Image.frombytes('RGB',SIZE,payload)
-            task = '<CAPTION>'
+            task = '<OD>'
             inputs = processor(text=task,images=image,return_tensors='pt')
             inputs = {k:v.to(device=device,dtype=dtype) if v.is_floating_point()
                       else v.to(device) for k,v in inputs.items()}
             with torch.inference_mode():
-                ids = model.generate(**inputs,max_new_tokens=48,num_beams=1,do_sample=False)
+                ids = model.generate(**inputs,max_new_tokens=128,num_beams=1,do_sample=False)
             raw = processor.batch_decode(ids,skip_special_tokens=False)[0]
             parsed = processor.post_process_generation(raw,task=task,image_size=image.size)
-            emit({'categories':scene_categories(parsed.get(task))})
+            emit({'boxes':environmental_boxes(parsed.get(task))})
 
 
 if __name__ == '__main__':
     if sys.argv[1:] != ['--worker']:
-        raise SystemExit('Launch from the Flight Monitor scene context panel.')
+        raise SystemExit('Launch from the Flight Monitor Florence controls.')
     worker()

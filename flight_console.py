@@ -14,8 +14,7 @@ from session_counter import SessionCounter
 from session_reporting import ReportRecorder
 from session_archive import SessionArchive
 from recording_status import recording_note
-from scene_context import ContextWorker
-from scene_context_panel import ContextPanel
+from florence_overlay import ContextWorker, visible as florence_visible, render_sample
 
 BG='#101720'; PANEL='#1a2532'; LINE='#344456'; FG='#e9eff6'; MUTED='#a0afbf'; ACCENT='#59d7b0'; WARN='#ffc582'
 
@@ -31,8 +30,8 @@ class Console:
         self.closed=False; self.port=False; self.last_check=-10; self.check_busy=False
         self.full=False; self.photo=None; self.render_key=None; self.displayed=None
         self.last_logs=None; self.last_table=None; self.last_log_time=0; self.last_ai_error=None
-        self.context_worker=ContextWorker(self.feed)
-        self.context_panel=None
+        self.context_worker=ContextWorker(self.feed,self.detector)
+        self.combined_key=None; self.combined_image=None
         self.session=SessionCounter()
         self.recorder=ReportRecorder()
         self.archive=None
@@ -75,13 +74,18 @@ class Console:
         self.label(left,'Monitoring only.\nPilot with RC / DJI GO 4.',9).pack(side='bottom',anchor='w',padx=12,pady=10)
         top=tk.Frame(center,bg=PANEL); top.pack(fill='x')
         self.view=tk.StringVar(value='AI overlay')
-        for choice in ('Raw video','AI overlay'):
+        for choice in ('Raw video','AI overlay','Combined sample'):
             tk.Radiobutton(top,text=choice,value=choice,variable=self.view,command=self.change_view,bg=PANEL,fg=FG,selectcolor=LINE,activebackground=PANEL,activeforeground=FG,indicatoron=False,bd=0,padx=12,pady=8).pack(side='left',padx=3,pady=4)
         self.view_note=self.label(top,'WAITING',9,ACCENT,True); self.view_note.pack(side='right',padx=10)
         recording_bar=tk.Frame(center,bg=PANEL); recording_bar.pack(fill='x',pady=(3,0))
         self.record_btn=self.button(recording_bar,'Record analytics',self.toggle_recording,True); self.record_btn.pack(side='left',padx=5,pady=4)
         self.record_note=self.label(recording_bar,'Connect video to record',9); self.record_note.pack(side='left',padx=8,fill='x',expand=True)
         self.record_note.configure(wraplength=420)
+        florence_bar=tk.Frame(center,bg=PANEL); florence_bar.pack(fill='x',pady=(3,0))
+        self.florence_start=self.button(florence_bar,'Start Florence-2',self.start_florence); self.florence_start.pack(side='left',padx=5,pady=4)
+        self.florence_stop=self.button(florence_bar,'Stop Florence-2',self.stop_florence); self.florence_stop.pack(side='left',padx=4,pady=4)
+        self.florence_note=self.label(florence_bar,'Florence-2: stopped',9,'#c084fc'); self.florence_note.pack(side='left',padx=8,fill='x',expand=True)
+        self.florence_note.configure(wraplength=350)
         self.canvas=tk.Canvas(center,bg='#090e15',highlightthickness=0); self.canvas.pack(fill='both',expand=True)
         self.detail=self.label(center,'Waiting for drone stream',9); self.detail.pack(fill='x',pady=5)
         metrics=tk.Frame(center,bg=BG); metrics.pack(fill='x',pady=(0,7)); self.metrics={}
@@ -93,7 +97,6 @@ class Console:
         self.session_observations=self.label(observations,'Session totals | Waiting for video',9,FG); self.session_observations.pack(fill='x',padx=8,pady=(1,4))
         logs_head=tk.Frame(center,bg=PANEL); logs_head.pack(fill='x'); self.label(logs_head,'DIAGNOSTICS',9,ACCENT,True).pack(side='left',padx=9)
         self.button(logs_head,'Copy',self.copy_logs).pack(side='right',padx=4,pady=2)
-        self.button(logs_head,'Scene context',self.open_context).pack(side='right',padx=4,pady=2)
         self.log_text=tk.Text(center,height=4,bg=PANEL,fg=MUTED,font=('Consolas',9),relief='flat',state='disabled',wrap='word'); self.log_text.pack(fill='x')
         self.section(right,'03  /  AI PERCEPTION')
         self.model=tk.StringVar(value='yolo11s.pt'); self.device=tk.StringVar(value='CUDA GPU'); self.category=tk.StringVar(value='People + vehicles')
@@ -120,14 +123,14 @@ class Console:
     def section(self,p,text): self.label(p,text,10,ACCENT,True).pack(anchor='w',padx=12,pady=(11,5))
     def combo(self,p,label,var,values,editable=False,width=18):
         self.label(p,label,8,MUTED,True).pack(anchor='w',padx=12,pady=(5,2)); c=ttk.Combobox(p,textvariable=var,values=values,state='normal' if editable else 'readonly',width=width); c.pack(fill='x',padx=12); return c
-    def open_context(self):
-        if self.context_panel is None:
-            self.context_panel=ContextPanel(self.root,self.context_worker,self.close_context)
-        else:
-            self.context_panel.window.lift()
-    def close_context(self):
-        if self.context_panel is not None:
-            self.context_panel.close(); self.context_panel=None
+    def start_florence(self):
+        if self.context_worker.start():
+            self.view.set('Combined sample'); self.render_key=None
+    def stop_florence(self):
+        self.context_worker.stop()
+        self.combined_key=None; self.combined_image=None
+        if self.view.get()=='Combined sample':
+            self.view.set('AI overlay'); self.render_key=None
     def begin_archive(self):
         self.archive=None
         self.archive_error=''
@@ -181,7 +184,7 @@ class Console:
     def connect(self): self.feed.start(URL,self.mode.get()=='Low latency')
     def disconnect(self):
         self.finish_archive(time.monotonic(),'Disconnected by operator')
-        self.context_worker.stop()
+        self.stop_florence()
         self.detector.stop(); self.feed.stop()
     def sync_profile(self,*_):
         self.model.set(model_for_profile(self.model.get(), self.category.get()))
@@ -193,7 +196,7 @@ class Console:
         if self.precision.get()=='FP16' and self.device.get()=='CPU': messagebox.showwarning('Precision','FP16 requires CUDA. Select FP32 for CPU.'); return
         self.view.set('AI overlay'); self.last_ai_error=None
         self.detector.start(Settings(self.model.get(),self.device.get(),float(self.conf.get()),int(self.imgsz.get()),int(self.fps.get()),self.category.get(),self.precision.get()=='FP16'))
-    def stop_ai(self): self.detector.stop()
+    def stop_ai(self): self.stop_florence(); self.detector.stop()
     def change_view(self): self.render_key=None
     def save(self):
         item=self.displayed
@@ -238,9 +241,25 @@ class Console:
             self.begin_archive()
         self.recorder.tick(self.session,now)
         self.update_record_controls(live)
-        if self.context_panel is not None:
-            self.context_panel.update(raw,now)
-        if self.view.get()=='AI overlay' and valid: item=(('ai',result.attempt,result.sequence),result.image,result.received,result)
+        fstate,fsample,factive=self.context_worker.snapshot()
+        fvalid=ai=='Detecting' and florence_visible(fsample,raw,now)
+        self.florence_start.configure(state='normal' if not factive and active else 'disabled')
+        self.florence_stop.configure(state='normal' if factive else 'disabled')
+        note='Florence-2: '+fstate
+        if fvalid:
+            note+=f' | {len(fsample.boxes)} environmental candidates | {fsample.ms:.0f} ms'
+        if self.florence_note.cget('text')!=note:
+            self.florence_note.configure(text=note)
+        if not fvalid or self.view.get()!='Combined sample':
+            self.combined_key=None; self.combined_image=None
+        combined=self.view.get()=='Combined sample' and fvalid
+        if combined:
+            primary=fsample.primary
+            sample_key=(primary.attempt,primary.sequence,primary.received)
+            if self.combined_key!=sample_key:
+                self.combined_image=render_sample(fsample); self.combined_key=sample_key
+            item=(('combined',*sample_key),self.combined_image,primary.received,primary)
+        elif self.view.get() in ('AI overlay','Combined sample') and valid: item=(('ai',result.attempt,result.sequence),result.image,result.received,result)
         elif live:
             key=('raw',attempt,frame.sequence)
             img=self.displayed[1] if self.displayed and self.displayed[0]==key else Image.frombytes('RGB',(WIDTH,HEIGHT),frame.data)
@@ -255,15 +274,17 @@ class Console:
             else: self.canvas.create_text(size[0]//2,size[1]//2,text='NO FRESH VIDEO\nConnect DJI GO 4 to the local RTMP server',fill=MUTED,font=('Segoe UI',13),justify='center',width=max(100,size[0]-35))
             self.render_key=key
         shown_result=item[3] if item else None
-        frame_line=frame_text(shown_result if valid and shown_result is result else None,
-                              self.category.get(),live,self.view.get()=='AI overlay')
+        frame_line=frame_text(shown_result if combined or (valid and shown_result is result) else None,
+                              self.category.get(),live,self.view.get()!='Raw video')
+        if combined:
+            frame_line='Sampled YOLO observations | '+frame_line
         session_line=session_text(self.session,now)
         for widget,text in ((self.frame_observations,frame_line),(self.session_observations,session_line)):
             wrap=max(180,size[0]-20)
             if widget.cget('text')!=text or int(widget.cget('wraplength'))!=wrap:
                 widget.configure(text=text,wraplength=wrap)
-        self.view_note.config(text='AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg=ACCENT)
-        self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+('  |  AI pending — showing raw feed' if live and self.view.get()=='AI overlay' and not valid else ''),wraplength=max(200,size[0]))
+        self.view_note.config(text='COMBINED SAMPLE' if combined else 'AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg='#c084fc' if combined else ACCENT)
+        self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+('  |  AI pending — showing raw feed' if live and self.view.get()!='Raw video' and not valid and not combined else ''),wraplength=max(200,size[0]))
         values={'DECODE FPS':f'{decode:.1f}' if live else '—','AI FPS':f'{result.rate:.1f}' if valid else '—','AI WORK ms':f'{result.elapsed_ms:.1f}' if valid else '—','LOCAL AGE':f'{(now-item[2])*1000:.0f} ms' if item else '—','OBJECTS':str(len(shown_result.detections)) if shown_result else '—'}
         for k,v in values.items(): self.metrics[k].config(text=v)
         # Counts always correspond to displayed annotated frame, not a newer raw frame.
@@ -288,7 +309,7 @@ class Console:
         self.root.after(30,self.tick)
     def close(self):
         self.finish_archive(time.monotonic(),'Console closed')
-        self.closed=True; self.close_context(); self.context_worker.stop(); self.detector.stop(); self.feed.stop(); self.root.withdraw()
+        self.closed=True; self.context_worker.stop(); self.detector.stop(); self.feed.stop(); self.root.withdraw()
         # Only owned server is stopped. Do not block Tk during process cleanup.
         def cleanup():
             self.feed.close(); self.server.stop()

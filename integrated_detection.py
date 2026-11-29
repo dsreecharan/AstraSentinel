@@ -42,6 +42,7 @@ class Result:
     rate: float
     model_times: tuple = ()
     secondary_state: str = ''
+    frame_data: bytes | None = None
 
 
 def annotate(frame, detections):
@@ -221,7 +222,7 @@ class Detector:
                     self._set('Waiting for fresh video / inference too slow',clear=True); continue
                 with self.lock:
                     self.result=Result(frame.sequence,attempt,frame.received,image,detections,elapsed,rate,
-                                       tuple(getattr(backend,'model_times',())),getattr(backend,'secondary_state',''))
+                                       tuple(getattr(backend,'model_times',())),getattr(backend,'secondary_state',''),frame.data)
                     self.status='Detecting'
                     self.device=backend.description
         except Exception as exc:
