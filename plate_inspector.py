@@ -4,10 +4,9 @@ import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageDraw, ImageTk
-from plate_demo import locate, ocr
+from plate_demo import locate
 from plate_inspection import load_still, synthetic_scene, normalize_candidates, assess
-from fictional_ocr_demo import compare_fixture
-from manual_inspection import selection_box, compare_selected
+from manual_inspection import selection_box, read_selected
 
 BG='#101720'
 PANEL='#1a2532'
@@ -74,8 +73,7 @@ class Inspector:
         self.quality.pack(fill='x',padx=10,pady=5)
         action=tk.Frame(right,bg=PANEL)
         action.pack(fill='x',padx=5)
-        self.ocr_btn=self.button(action,'Read selected crop (OCR)',self.recognize)
-        self.compare_btn=self.button(action,'Compare OCR',self.compare)
+        self.ocr_btn=self.button(action,'Read with Florence-2',self.recognize)
         self.ocr_text=self.label(right,'No OCR result',12,ACCENT)
         self.ocr_text.config(wraplength=360)
         self.ocr_text.pack(fill='x',padx=10,pady=10)
@@ -108,8 +106,7 @@ class Inspector:
         eligible=False
         if self.image is not None and 0 <= idx < len(self.candidates):
             eligible=assess(self.image,self.candidates[idx][0]).eligible
-        self.ocr_btn.config(state='normal' if eligible and not self.busy else 'disabled')
-        self.compare_btn.config(state='normal' if eligible and self.authorized and not self.busy and (self.manual or self.synthetic) else 'disabled')
+        self.ocr_btn.config(state='normal' if eligible and self.authorized and not self.busy and (self.manual or (self.synthetic and self.candidates[idx][1] is None)) else 'disabled')
 
     def clear(self):
         self.image=None
@@ -263,30 +260,17 @@ class Inspector:
 
     def recognize(self):
         idx=self.choice.current()
-        if self.image is None or not 0 <= idx < len(self.candidates):
-            return
-        box,_=self.candidates[idx]
-        if not assess(self.image,box).eligible:
-            return
-        self.ocr_text.config(text='No OCR result')
-        crop=self.image.crop(box)
-        self.run_job('OCR',lambda:ocr(crop))
-
-    def compare(self):
-        idx=self.choice.current()
         if self.busy or not self.authorized or self.image is None or not 0<=idx<len(self.candidates):
             return
-        if not (self.manual or self.synthetic):
+        box,score=self.candidates[idx]
+        if not (self.manual or (self.synthetic and score is None)):
             return
-        box,_=self.candidates[idx]
         if not assess(self.image,box).eligible:
             return
         cpu=self.device.get()=='CPU'
-        if self.synthetic and not self.manual:
-            self.run_job('Fictional comparison',lambda:compare_fixture(cpu))
-        else:
-            crop=self.image.crop(box)
-            self.run_job('Manual comparison',lambda:compare_selected(crop,cpu))
+        crop=self.image.crop(box)
+        self.ocr_text.config(text='No OCR result')
+        self.run_job('Florence OCR',lambda:read_selected(crop,cpu))
 
     def poll(self):
         if self.closed:
@@ -302,16 +286,9 @@ class Inspector:
         elif kind=='Localization':
             self.set_candidates(value)
             self.status.config(text=f'Experimental localization: {len(self.candidates)} candidate(s). Drag a rectangle to inspect manually.')
-        elif kind=='Fictional comparison':
+        elif kind=='Florence OCR':
             self.ocr_text.config(text=value)
-            self.status.config(text='Built-in fictional fixture comparison complete. Known crop, not automatic localization.')
-        elif kind=='Manual comparison':
-            self.ocr_text.config(text=value)
-            self.status.config(text='Manual crop OCR complete. Unverified readings; not automatic localization.')
-        else:
-            text,score=value
-            self.ocr_text.config(text='Unreadable / low confidence' if text is None else f'Unverified OCR: {text}\nMinimum word score: {score:.1f}/100')
-            self.status.config(text='OCR complete. Result is a candidate, not a verified registration.')
+            self.status.config(text='Single-engine OCR complete. Unverified reading; manual review required.')
         self.update_controls()
         self.root.after(50,self.poll)
 

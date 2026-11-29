@@ -54,7 +54,19 @@ def format_comparison(payload):
     return '\n'.join(lines)
 
 
-def compare_selected(crop,cpu=False):
+def format_florence(payload):
+    if not isinstance(payload,dict) or set(payload)!={'text','ms'}:
+        raise ValueError('Unexpected Florence response.')
+    text,ms=payload['text'],payload['ms']
+    if ((text is not None and (not isinstance(text,str) or len(text)>256))
+            or type(ms) not in (int,float) or not math.isfinite(ms) or ms<0):
+        raise ValueError('Invalid reading.')
+    value=' '.join(text.split()) if text else ''
+    return (f'Florence-2: {value or "No reading"} | {ms:.1f} ms\n'
+            'Unverified single-engine output. Manual review required.')
+
+
+def read_selected(crop,cpu=False):
     if crop.width*crop.height>MAX_PIXELS:
         raise ValueError('Select a smaller region (maximum 4 megapixels).')
     buffer=io.BytesIO()
@@ -69,21 +81,18 @@ def compare_selected(crop,cpu=False):
     if cpu:
         cmd.append('--cpu')
     env=dict(os.environ,HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1')
-    tess=Path(os.environ.get('ProgramFiles',r'C:\Program Files'))/'Tesseract-OCR'
-    if tess.is_dir():
-        env['PATH']=str(tess)+os.pathsep+env.get('PATH','')
     proc=subprocess.run(cmd,input=data,cwd=ROOT,env=env,capture_output=True,timeout=180,
                         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     if proc.returncode:
-        raise RuntimeError('OCR comparison failed. Check cached model, CUDA and Tesseract.')
-    return format_comparison(json.loads(proc.stdout))
+        raise RuntimeError('Florence OCR failed. Check cached model and selected device.')
+    return format_florence(json.loads(proc.stdout))
 
 
 def worker(cpu):
     from contextlib import redirect_stdout
     from PIL import Image
     from plate_inspection import assess
-    from recognition_lab import make_florence,tesseract
+    from recognition_lab import make_florence
     data=sys.stdin.buffer.read(MAX_BYTES+1)
     if not data or len(data)>MAX_BYTES:
         raise ValueError('Invalid single crop input.')
@@ -95,13 +104,11 @@ def worker(cpu):
         raise ValueError('Crop did not pass quality screening.')
     with redirect_stdout(sys.stderr):
         recognize=make_florence(cpu)
-        a=tesseract(crop)
         b=recognize(crop)
-    print(json.dumps({'tesseract':{'text':a.text,'ms':a.ms},
-                      'florence':{'text':b.text,'ms':b.ms}},allow_nan=False))
+    print(json.dumps({'text':b.text,'ms':b.ms},allow_nan=False))
 
 
 if __name__=='__main__':
     if sys.argv[1:] not in (['--single-crop'],['--single-crop','--cpu']):
-        raise SystemExit('Use manual crop comparison in the Plate Inspector.')
+        raise SystemExit('Use the single-region Florence OCR button in the Plate Inspector.')
     worker('--cpu' in sys.argv[1:])
