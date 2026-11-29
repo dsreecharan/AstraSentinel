@@ -1,8 +1,10 @@
 # Live 2D semantic map (experimental)
 
 Uses existing RTMP feed, no second connection, no GPS or 3D. Select 2D map
-in the existing flight console. Model runs on CPU at most once per second
-while selected. Existing YOLO is unchanged. If available, its exact source
+in the existing flight console. Model prefers CUDA:0 FP32 at a maximum target rate of two samples per second
+while selected. CPU fallback targets one sample per second. A 1 GiB free VRAM
+check is a heuristic, not a reservation. CUDA OOM falls back to CPU until
+console restart. OpenCV/Pillow drawing remains CPU. Existing YOLO is unchanged. If available, its exact source
 frame is used and only whole-frame person/vehicle counts are displayed.
 No individual markers, tracks or coordinate exports. Otherwise use raw
 feed and mark YOLO counts unavailable. Environmental cartography is camera-relative,
@@ -29,7 +31,7 @@ simplified contour outlines in a light cartographic palette. Added walls,
 barriers, floors and ceilings for indoor tests. Only static environmental
 labels above confidence .40 with 60% cell support and at least six connected
 cells are rendered. Unknown holes remain unclassified. No new dependencies.
-Percentages describe image-region coverage, not real land area. CPU latency and
+Percentages describe image-region coverage, not real land area. CUDA/CPU latency and
 accuracy must be measured; stale samples are suppressed. No map persistence
 or geographic registration. Existing snapshot button can save the rendered map.
 Switch away and back to retry after a model error.
@@ -38,4 +40,9 @@ Switch away and back to retry after a model error.
     .venv\Scripts\python.exe flight_console.py
 
 Tests cover synthetic labels, rendering, aggregate counts and freshness.
-Windows GUI, actual model load and inference are not yet validated.
+CUDA and updated rendering require local validation. --check-only prints
+actual device and warmed timing; --check-only --cpu provides a CPU comparison.
+The same-frame YOLO result is reused, not run again. Whole-frame environmental
+category overlap is reported only where YOLO supplies supported static labels;
+this is corroboration, not a measured accuracy score or a geometry correction.
+No individual location markers or tracks.

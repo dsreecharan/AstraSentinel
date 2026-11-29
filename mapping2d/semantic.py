@@ -16,7 +16,9 @@ MODEL_FILES = ("config.json", "preprocessor_config.json", "model.safetensors")
 INPUT_SIZE = (320, 180)
 GRID = (80, 45)
 MAX_AGE = 4.0
-INTERVAL = 1.0
+CPU_INTERVAL = 1.0
+GPU_INTERVAL = .5
+MIN_FREE_VRAM = 1024 ** 3
 PALETTE = (
     ("Unknown", "#e9ece9"),
     ("Buildings", "#c6c1b7"),
@@ -94,7 +96,17 @@ def aggregate(result):
     return labels.count("person"), sum(x in VEHICLES for x in labels)
 
 
-def render(grid, counts=None):
+def compare_environment(grid, result):
+    """Whole-frame category corroboration, not a spatial or accuracy check."""
+    if result is None:
+        return None
+    observed = {group_name(d.label) for d in result.detections}
+    observed.discard(0)
+    present = set(np.unique(grid)) - {0}
+    return len(observed & present), len(observed)
+
+
+def render(grid, counts=None, agreement=None):
     if grid.shape != (GRID[1], GRID[0]) or np.any(grid >= len(PALETTE)) or np.any(grid < 0):
         raise ValueError("Invalid map dimensions or labels")
     canvas = Image.new("RGB", (1280, 720), "#f8f9fa")
@@ -125,11 +137,19 @@ def render(grid, counts=None):
         d.rectangle((1005,yy,1025,yy+20), fill=color, outline="#b6bdc0")
         pct=100*np.count_nonzero(grid==i)/grid.size
         d.text((1035,yy), f"{name} {pct:.0f}%", font=font(16), fill=ink)
-    d.text((1005, 499), "FRAME TOTALS", font=font(20), fill=ink)
-    lines = ("YOLO not available",) if counts is None else (
-        f"People: {counts[0]}", f"Vehicles: {counts[1]}")
-    for i,line in enumerate(lines):
-        d.text((1005,536+i*27),line,font=font(18),fill=ink)
+    d.text((1005, 499), "LIVE OBSERVATIONS", font=font(19), fill=ink)
+    for i, (name, color) in enumerate((("People", "#8459cc"), ("Vehicles", "#c17b27"))):
+        yy = 529 + i*37
+        d.rounded_rectangle((1005, yy, 1255, yy+32), radius=6,
+                            fill="#ffffff", outline="#d3d9dc")
+        d.ellipse((1016, yy+10, 1029, yy+23), fill=color)
+        d.text((1039, yy+5), name, font=font(18), fill=ink)
+        value = "—" if counts is None else str(counts[i])
+        d.text((1244, yy+5), value, anchor="ra", font=font(19), fill=color)
+    sync = "YOLO unavailable" if counts is None else "Same-frame YOLO"
+    d.text((1005, 609), sync, font=font(15), fill=muted)
+    if agreement is not None and agreement[1]:
+        d.text((1005, 630), f"Shared env. classes: {agreement[0]}/{agreement[1]}", font=font(14), fill=muted)
     coverage=100*np.count_nonzero(grid)/grid.size
     note = ("Low recognized coverage: try a clearer, downward-looking view."
             if coverage < 20 else "Observed surfaces only; outlines are estimated, not surveyed footprints.")
@@ -138,8 +158,22 @@ def render(grid, counts=None):
     return canvas
 
 
+def select_device(torch, prefer_cuda=True):
+    if not prefer_cuda:
+        return "cpu", "CPU requested"
+    if not torch.cuda.is_available():
+        return "cpu", "CUDA unavailable"
+    try:
+        free, _ = torch.cuda.mem_get_info(0)
+        if free >= MIN_FREE_VRAM:
+            return "cuda:0", ""
+        return "cpu", "GPU free memory below 1 GiB"
+    except RuntimeError:
+        return "cpu", "GPU memory query failed"
+
+
 class Backend:
-    def __init__(self):
+    def __init__(self, prefer_cuda=True):
         import torch
         from transformers import SegformerImageProcessor, SegformerForSemanticSegmentation
         missing = [name for name in MODEL_FILES if not (MODEL_DIR / name).is_file()]
@@ -151,15 +185,51 @@ class Backend:
         self.model = SegformerForSemanticSegmentation.from_pretrained(
             str(MODEL_DIR), local_files_only=True, use_safetensors=True).eval().cpu()
         self.labels = {int(k):v for k,v in self.model.config.id2label.items()}
+        self.device, self.fallback_reason = select_device(torch, prefer_cuda)
+        if self.device != "cpu":
+            try:
+                self.model.to(self.device)
+            except RuntimeError as exc:
+                self.fallback_reason = f"CUDA initialization failed: {type(exc).__name__}"
+                self.device = "cpu"
+                self.model.cpu()
 
-    def predict(self, data):
-        # Reduce resolution before inference; never render original pixels.
+    @property
+    def description(self):
+        if self.device.startswith("cuda"):
+            return "CUDA:0 FP32 segmentation"
+        return "CPU segmentation" + (f" ({self.fallback_reason})" if self.fallback_reason else "")
+
+    @property
+    def interval(self):
+        return GPU_INTERVAL if self.device.startswith("cuda") else CPU_INTERVAL
+
+    def _predict(self, data):
         frame = Image.frombytes("RGB",(WIDTH,HEIGHT),data).resize(INPUT_SIZE,Image.Resampling.BOX)
         inputs = self.processor(images=frame, size={"height":288,"width":512}, return_tensors="pt")
+        inputs = {k:v.to(self.device) for k,v in inputs.items()}
         with self.torch.inference_mode():
             logits = self.model(**inputs).logits
-            score, ids = logits.softmax(dim=1).max(dim=1)
-        return coarse_groups(ids[0].numpy(),score[0].numpy(),self.labels)
+            score, ids = logits.float().softmax(dim=1).max(dim=1)
+            ids, score = ids[0].cpu().numpy(), score[0].cpu().numpy()
+        return coarse_groups(ids,score,self.labels)
+
+    def predict(self, data):
+        if self.device.startswith("cuda"):
+            device, reason = select_device(self.torch)
+            if device == "cpu":
+                self.model.cpu()
+                self.device, self.fallback_reason = device, reason
+        try:
+            return self._predict(data)
+        except self.torch.cuda.OutOfMemoryError:
+            if self.device == "cpu":
+                raise
+        self.model.cpu()
+        self.device = "cpu"
+        self.fallback_reason = "CUDA out of memory; restart console to retry GPU"
+        self.torch.cuda.empty_cache()
+        return self._predict(data)
 
 
 @dataclass(frozen=True)
@@ -247,15 +317,17 @@ class SemanticWorker:
                     time.sleep(.1)
                     continue
                 last=key
-                next_run=now+INTERVAL
-                image=render(backend.predict(data),aggregate(result) if matched else None)
+                grid=backend.predict(data)
+                exact=result if matched else None
+                image=render(grid,aggregate(exact),compare_environment(grid,exact))
+                next_run=now+getattr(backend,"interval",CPU_INTERVAL)
                 sample=Sample(attempt,seq,received,image)
                 done=time.monotonic()
                 valid=current_map(sample,self.feed.snapshot(),done)
                 with self.lock:
                     if self.active and self.generation==generation:
                         self.sample=sample if valid else None
-                        self.state=(f"CPU segmentation | {(done-now)*1000:.0f} ms" if valid
+                        self.state=(f"{getattr(backend, 'description', 'Semantic segmentation')} | {(done-now)*1000:.0f} ms | {'Same-frame YOLO' if matched else 'YOLO unavailable'}" if valid
                                     else "Map expired / stream changed")
             except Exception as exc:
                 failed_generation=generation

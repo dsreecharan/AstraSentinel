@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 import numpy as np
-from mapping2d.semantic import coarse_groups, render, aggregate, current_map, Sample, region_contours, GRID
+from mapping2d.semantic import coarse_groups, render, aggregate, current_map, Sample, region_contours, GRID, select_device, MIN_FREE_VRAM, compare_environment
 
 
 class SemanticTests(unittest.TestCase):
@@ -39,6 +39,23 @@ class SemanticTests(unittest.TestCase):
     def test_no_identity_counts(self):
         r=SimpleNamespace(detections=[SimpleNamespace(label=x) for x in ("person","car","license_plate")])
         self.assertEqual(aggregate(r),(1,1))
+
+    def test_device_selection(self):
+        cuda=SimpleNamespace(is_available=lambda: True,
+                             mem_get_info=lambda _: (MIN_FREE_VRAM*2,MIN_FREE_VRAM*8))
+        torch=SimpleNamespace(cuda=cuda)
+        self.assertEqual(select_device(torch)[0],"cuda:0")
+        self.assertEqual(select_device(torch,False)[0],"cpu")
+        cuda.mem_get_info=lambda _: (MIN_FREE_VRAM-1,MIN_FREE_VRAM*8)
+        self.assertEqual(select_device(torch)[0],"cpu")
+        cuda.is_available=lambda: False
+        self.assertEqual(select_device(torch)[0],"cpu")
+
+    def test_environment_comparison(self):
+        grid=np.full((GRID[1],GRID[0]),2,dtype=np.uint8)
+        result=SimpleNamespace(detections=[SimpleNamespace(label=x) for x in ("road","tree","person","car")])
+        self.assertEqual(compare_environment(grid,result),(1,2))
+        self.assertIsNone(compare_environment(grid,None))
 
     def test_stale_or_new_stream(self):
         sample=Sample(2,3,10,None)
