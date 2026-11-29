@@ -14,6 +14,7 @@ from awareness_panel import AwarenessPanel
 from session_counter import SessionCounter, review_candidates
 from session_reporting import ReportRecorder
 from session_archive import SessionArchive
+from recording_export import export_ready, export_recording
 from scene_context import ContextWorker
 from scene_context_panel import ContextPanel
 
@@ -38,6 +39,7 @@ class Console:
         self.recorder=ReportRecorder()
         self.archive=None
         self.archive_error=''
+        self.last_recorded_archive=None
         root.title('AstraSentinel | Operations Console'); root.configure(bg=BG)
         root.geometry(f'{min(1420,root.winfo_screenwidth()-50)}x{min(850,root.winfo_screenheight()-90)}')
         root.minsize(980,620); root.protocol('WM_DELETE_WINDOW',self.close)
@@ -80,6 +82,10 @@ class Console:
             tk.Radiobutton(top,text=choice,value=choice,variable=self.view,command=self.change_view,bg=PANEL,fg=FG,selectcolor=LINE,activebackground=PANEL,activeforeground=FG,indicatoron=False,bd=0,padx=12,pady=8).pack(side='left',padx=3,pady=4)
         self.view_note=self.label(top,'WAITING',9,ACCENT,True); self.view_note.pack(side='right',padx=10)
         self.button(top,'MK-III Observations',self.open_awareness).pack(side='left',padx=4,pady=4)
+        recording_bar=tk.Frame(center,bg=PANEL); recording_bar.pack(fill='x',pady=(3,0))
+        self.record_btn=self.button(recording_bar,'Record analytics',self.toggle_recording,True); self.record_btn.pack(side='left',padx=5,pady=4)
+        self.export_btn=self.button(recording_bar,'Export folder',self.export_recorded_folder)
+        self.record_note=self.label(recording_bar,'Connect video to record',9); self.record_note.pack(side='left',padx=8,fill='x',expand=True)
         self.canvas=tk.Canvas(center,bg='#090e15',highlightthickness=0); self.canvas.pack(fill='both',expand=True)
         self.detail=self.label(center,'Waiting for drone stream',9); self.detail.pack(fill='x',pady=5)
         metrics=tk.Frame(center,bg=BG); metrics.pack(fill='x',pady=(0,7)); self.metrics={}
@@ -117,7 +123,7 @@ class Console:
         self.label(p,label,8,MUTED,True).pack(anchor='w',padx=12,pady=(5,2)); c=ttk.Combobox(p,textvariable=var,values=values,state='normal' if editable else 'readonly',width=width); c.pack(fill='x',padx=12); return c
     def open_awareness(self):
         if self.awareness is None:
-            self.awareness=AwarenessPanel(self.root,self.close_awareness,self.review_counts,self.export_session,self.toggle_recording)
+            self.awareness=AwarenessPanel(self.root,self.close_awareness,self.review_counts)
         else:
             self.awareness.window.lift()
     def open_context(self):
@@ -159,15 +165,53 @@ class Console:
         except (OSError,ValueError) as exc:
             messagebox.showerror('Export',str(exc),parent=parent)
     def toggle_recording(self):
-        parent=self.awareness.window if self.awareness else self.root
+        parent=self.root
         if self.recorder.active:
             self.recorder.stop(self.session,time.monotonic()); return
         if not self.session.active or self.archive is None:
             messagebox.showinfo('Record analytics',self.archive_error or 'Connect fresh video first.',parent=parent); return
         try:
             self.recorder.start(self.session,time.monotonic(),self.archive.path)
+            self.last_recorded_archive=self.archive
         except (OSError,ValueError,RuntimeError) as exc:
             messagebox.showerror('Record analytics',str(exc),parent=parent)
+    def export_recorded_folder(self):
+        archive=self.last_recorded_archive
+        if not export_ready(archive):
+            messagebox.showinfo('Export folder','Wait for a successful recording to finish.',parent=self.root); return
+        destination=filedialog.askdirectory(parent=self.root,title='Choose where to copy the recording folder',mustexist=True)
+        if not destination:
+            return
+        # Tk's native dialog may run the event loop; verify again after it closes.
+        if archive is not self.last_recorded_archive or not export_ready(archive):
+            messagebox.showinfo('Export folder','Recording changed or is finalizing. Try again when ready.',parent=self.root); return
+        try:
+            path=export_recording(archive,destination)
+            messagebox.showinfo('Export folder','Analytics folder exported:\n'+str(path),parent=self.root)
+        except (OSError,ValueError,RuntimeError) as exc:
+            messagebox.showerror('Export folder',str(exc),parent=self.root)
+    def update_record_controls(self,live):
+        archive=self.last_recorded_archive
+        rec=self.recorder
+        busy=bool(rec.worker and rec.worker.is_alive())
+        self.record_btn.configure(text='Stop recording' if rec.active else 'Record analytics',
+                                  bg=WARN if rec.active else ACCENT,
+                                  state='normal' if rec.active or (live and self.session.active and self.archive is not None and not busy) else 'disabled')
+        ready=not rec.active and export_ready(archive)
+        if ready:
+            if not self.export_btn.winfo_manager():
+                self.export_btn.pack(side='right',padx=5,pady=4)
+        else:
+            self.export_btn.pack_forget()
+        if rec.active or busy:
+            note=rec.status
+        elif archive is not None:
+            note=archive.status if archive.finished and not ready else archive.recorder.status
+            if ready:
+                note='Recording saved — export folder available'
+        else:
+            note=self.archive_error or ('Ready to record analytics' if live else 'Connect video to record')
+        self.record_note.configure(text=note)
     def review_counts(self):
         # Optional aggregate reference counts only; no image or identity records.
         parent=self.awareness.window if self.awareness else self.root
@@ -270,6 +314,7 @@ class Console:
         if self.session.active and self.session.session_id!=old_id:
             self.begin_archive()
         self.recorder.tick(self.session,now)
+        self.update_record_controls(live)
         if self.context_panel is not None:
             self.context_panel.update(raw,now)
         if self.frozen: item=self.frozen

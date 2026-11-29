@@ -46,11 +46,15 @@ class AwarenessPanel:
         if on_review is not None:
             tk.Button(buttons,text='Review frozen counts',command=on_review,bg='#344456',fg=FG,relief='flat').pack(side='left',padx=6)
 
-        tools=tk.Frame(session,bg=PANEL); tools.pack(fill='x',padx=10,pady=(0,6))
-        if on_export is not None:
-            tk.Button(tools,text='Export session CSV',command=on_export,bg='#344456',fg=FG,relief='flat').pack(side='left')
-        self.record_btn=tk.Button(tools,text='Record analytics',command=on_record,bg='#344456',fg=FG,relief='flat')
-        self.record_btn.pack(side='left',padx=6)
+        self.label(session,'Recording and folder export are in the main console.',9,MUTED).pack(fill='x',padx=10,pady=(0,6))
+        self.record_btn=None
+        if on_export is not None or on_record is not None:
+            tools=tk.Frame(session,bg=PANEL); tools.pack(fill='x',padx=10,pady=(0,6))
+            if on_export is not None:
+                tk.Button(tools,text='Export session CSV',command=on_export,bg='#344456',fg=FG,relief='flat').pack(side='left')
+            if on_record is not None:
+                self.record_btn=tk.Button(tools,text='Record analytics',command=on_record,bg='#344456',fg=FG,relief='flat')
+                self.record_btn.pack(side='left',padx=6)
         self.record_status=self.label(session,'Not recording',9,MUTED)
         self.record_status.configure(wraplength=570)
         self.record_status.pack(fill='x',padx=10,pady=(0,6))
@@ -63,7 +67,8 @@ class AwarenessPanel:
             self.archive_status.configure(text=text)
 
     def update_recording(self,recorder):
-        self.record_btn.configure(text='Stop recording' if recorder.active else 'Record analytics',state='disabled' if recorder.worker and recorder.worker.is_alive() else 'normal')
+        if self.record_btn is not None:
+            self.record_btn.configure(text='Stop recording' if recorder.active else 'Record analytics',state='disabled' if recorder.worker and recorder.worker.is_alive() else 'normal')
         if self.record_status.cget('text')!=recorder.status:
             self.record_status.configure(text=recorder.status)
 
