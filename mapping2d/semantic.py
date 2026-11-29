@@ -1,5 +1,6 @@
 """Coarse, camera-relative environmental semantic map, no individual spatial layer."""
 from dataclasses import dataclass
+from pathlib import Path
 import threading
 import time
 
@@ -8,7 +9,9 @@ from PIL import Image, ImageDraw, ImageFont
 from integrated_feed import WIDTH, HEIGHT
 
 MODEL = "nvidia/segformer-b0-finetuned-ade-512-512"
-REVISION = "489d5cd"
+REVISION = "489d5cd81a0b59fab9b7ea758d3548ebe99677da"
+MODEL_DIR = Path(__file__).resolve().parents[1] / "models" / "segformer-b0"
+MODEL_FILES = ("config.json", "preprocessor_config.json", "model.safetensors")
 INPUT_SIZE = (160, 90)
 GRID = (16, 9)
 MAX_AGE = 4.0
@@ -106,11 +109,14 @@ class Backend:
     def __init__(self):
         import torch
         from transformers import SegformerImageProcessor, SegformerForSemanticSegmentation
+        missing = [name for name in MODEL_FILES if not (MODEL_DIR / name).is_file()]
+        if missing:
+            raise FileNotFoundError("Missing local SegFormer files: " + ", ".join(missing) + ". Run python -m mapping2d.setup_model")
         self.torch = torch
         self.processor = SegformerImageProcessor.from_pretrained(
-            MODEL, revision=REVISION, local_files_only=True)
+            str(MODEL_DIR), local_files_only=True)
         self.model = SegformerForSemanticSegmentation.from_pretrained(
-            MODEL, revision=REVISION, local_files_only=True, use_safetensors=True).eval().cpu()
+            str(MODEL_DIR), local_files_only=True, use_safetensors=True).eval().cpu()
         self.labels = {int(k):v for k,v in self.model.config.id2label.items()}
 
     def predict(self, data):

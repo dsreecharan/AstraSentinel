@@ -17,9 +17,11 @@ Do not proceed if resolver wants to change torch, numpy or OpenCV.
 Download just the approved model artifacts before launching, using the
 same revision as the worker:
 
-    .venv\Scripts\python.exe -c "from huggingface_hub import snapshot_download; print(snapshot_download('nvidia/segformer-b0-finetuned-ade-512-512',revision='489d5cd',allow_patterns=['config.json','preprocessor_config.json','model.safetensors']))"
+    .venv\Scripts\python.exe -m mapping2d.setup_model
+    .venv\Scripts\python.exe -m mapping2d.setup_model --check-only
 
-The model runs offline from cache. ADE20K is not aerial-specific; verify
+The model runs offline from models/segformer-b0, using the full pinned revision.
+Setup verifies the weights checksum and performs a synthetic-frame smoke test. ADE20K is not aerial-specific; verify
 accuracy with controlled footage and review model license before deployment.
 Input is reduced to 160x90 and output to 16x9 environmental cells. Unknown,
 uncertain and unsupported classes stay unclassified. CPU latency and

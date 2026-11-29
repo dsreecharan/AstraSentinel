@@ -27,3 +27,5 @@ cleanup_legacy.py
 /.venv-ocr/
 /archive/
 /florence_test_images/
+
+/models/segformer-b0/
