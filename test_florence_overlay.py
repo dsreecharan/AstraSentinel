@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from PIL import Image
 from florence_overlay import (Context, ContextWorker, SIZE, NBYTES, WIDTH, HEIGHT,
-                              coarse_frame, decode_message, environmental_boxes,
+                              coarse_frame, decode_message, environmental_boxes, plate_masks,
                               visible, render_sample, valid_box)
 
 
@@ -35,8 +35,8 @@ class FlorenceOverlayTest(unittest.TestCase):
 
     def test_protocol(self):
         self.assertIsNone(decode_message(b'{"ready":true}\n'))
-        self.assertEqual(decode_message(b'{"boxes":[["Tree",[1,2,10,12]]]}\n'),
-                         (('Tree',(1,2,10,12)),))
+        self.assertEqual(decode_message(b'{"boxes":[["Plate mask",[1,2,10,12]]]}\n'),
+                         (('Plate mask',(1,2,10,12)),))
         self.assertEqual(decode_message(b'{"boxes":[]}\n'),())
 
     def test_bad_protocol(self):
@@ -67,6 +67,26 @@ class FlorenceOverlayTest(unittest.TestCase):
         self.assertEqual(image.getpixel((10,10)),(0,0,0))
         self.assertNotEqual(rendered.getpixel((10,10)),(0,0,0))
         self.assertEqual(rendered.size,image.size)
+
+    def test_plate_mask_fixed_label(self):
+        parsed = {'bboxes': [[1,2,10,12], [1,2,10,12], [2,3,12,15]],
+                  'labels': ['vehicle registration plate', 'license plate', 'DEMO 1234']}
+        self.assertEqual(plate_masks(parsed), (('Plate mask',(1,2,10,12)),))
+
+    def test_plate_mask_empty_and_bad_geometry(self):
+        self.assertEqual(plate_masks({'bboxes': [], 'labels': []}), ())
+        self.assertEqual(plate_masks({'bboxes': [[0,0,1,1]],
+                         'bboxes_labels': ['number plate']}), ())
+        with self.assertRaises(ValueError):
+            plate_masks({'bboxes': [[1,2,10,12]], 'labels': []})
+
+    def test_plate_mask_opaque_and_nonmutating(self):
+        original = Image.new('RGB',(128,72),'white')
+        result = Context(SimpleNamespace(image=original),
+                         (('Plate mask',(5,5,20,20)),),100.)
+        rendered = render_sample(result)
+        self.assertEqual(original.getpixel((25,25)), (255,255,255))
+        self.assertEqual(rendered.getpixel((25,25)), (0,0,0))
 
     def test_idle_stop(self):
         w=ContextWorker(None,None)

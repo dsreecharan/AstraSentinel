@@ -81,7 +81,7 @@ class Console:
         self.record_btn=self.button(left,self.record_label,self.toggle_recording,True); self.record_btn.pack(fill='x',padx=12,pady=(0,3))
         self.record_note=self.label(left,'Connect video to record',9); self.record_note.pack(fill='x',padx=12)
         self.record_note.configure(wraplength=208)
-        self.section(left,'04  /  FLORENCE-2')
+        self.section(left,'04  /  PLATE MASK PREVIEW')
         self.florence_toggle=self.button(left,'Start Florence-2',self.toggle_florence); self.florence_toggle.pack(fill='x',padx=12,pady=(0,3))
         self.florence_note=self.label(left,'Stopped',9,'#c084fc'); self.florence_note.pack(fill='x',padx=12)
         self.florence_note.configure(wraplength=208)
@@ -314,7 +314,7 @@ class Console:
         self.florence_toggle.configure(text='Stop Florence-2' if factive else 'Start Florence-2',state='normal' if factive or active else 'disabled')
         note=fstate
         if fvalid:
-            note+=f'\n{len(fsample.boxes)} candidates | {fsample.ms:.0f} ms'
+            note+=f'\n{len(fsample.boxes)} candidate masks | {fsample.ms:.0f} ms'
         if self.florence_note.cget('text')!=note:
             self.florence_note.configure(text=note)
         if not fvalid or self.view.get()!='Combined sample':

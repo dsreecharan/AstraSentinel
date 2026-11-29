@@ -1,4 +1,4 @@
-"""Opt-in coarse environmental boxes on the same sampled YOLO frame."""
+"""Opt-in experimental masking on the same sampled YOLO frame."""
 from dataclasses import dataclass
 import json
 import os
@@ -25,7 +25,7 @@ LABELS = {
     'water':'Water', 'lake':'Water', 'river':'Water', 'mountain':'Mountain',
     'mountains':'Mountain',
 }
-ALLOWED = frozenset(LABELS.values())
+ALLOWED = frozenset({'Plate mask'})
 MAX_BOXES = 16
 
 
@@ -51,6 +51,29 @@ def environmental_boxes(parsed):
             if item not in out:
                 out.append(item)
         if len(out)>=MAX_BOXES:
+            break
+    return tuple(out)
+
+
+def plate_masks(parsed):
+    """Return fixed-label candidate masks; never model text or identifiers."""
+    if not isinstance(parsed, dict):
+        raise ValueError('Invalid plate-mask response')
+    boxes = parsed.get('bboxes', [])
+    labels = parsed.get('bboxes_labels', parsed.get('labels', []))
+    if not isinstance(boxes, list) or not isinstance(labels, list) or len(boxes) != len(labels):
+        raise ValueError('Invalid plate-mask arrays')
+    out = []
+    for box, label in zip(boxes, labels):
+        if not isinstance(label, str) or label.strip().lower() not in (
+                'vehicle registration plate', 'license plate', 'number plate'):
+            continue
+        if not valid_box(box):
+            continue
+        item = ('Plate mask', tuple(box))
+        if item not in out:
+            out.append(item)
+        if len(out) >= MAX_BOXES:
             break
     return tuple(out)
 
@@ -109,8 +132,8 @@ def render_sample(result):
         x1,y1,x2,y2=box
         coords=(round(x1*sx),round(y1*sy),min(image.width-1,round(x2*sx)),
                 min(image.height-1,round(y2*sy)))
-        draw.rectangle(coords,outline='#c084fc',width=3)
-        text=label+' [Florence]'
+        draw.rectangle(coords,fill='black',outline='#c084fc',width=3)
+        text='Candidate mask [Florence]'
         lx,ly=coords[0],max(0,coords[1]-22)
         b=draw.textbbox((lx+3,ly+2),text)
         draw.rectangle((lx,ly,min(image.width-1,b[2]+4),min(image.height-1,b[3]+4)),fill='#c084fc')
@@ -221,7 +244,7 @@ class ContextWorker:
                     if self.event.is_set():
                         break
                     self.result = Context(primary,boxes,ms)
-                    self.status, self.deadline = 'Experimental object candidates', None
+                    self.status, self.deadline = 'Experimental plate masks', None
                 self.event.wait(max(0., INTERVAL-(time.monotonic()-now)))
         except (OSError, ValueError, RuntimeError):
             with self.lock:
@@ -268,15 +291,15 @@ def worker():
             if payload is None:
                 return
             image = Image.frombytes('RGB',SIZE,payload)
-            task = '<OD>'
-            inputs = processor(text=task,images=image,return_tensors='pt')
+            task = '<OPEN_VOCABULARY_DETECTION>'
+            inputs = processor(text=task+'vehicle registration plate',images=image,return_tensors='pt')
             inputs = {k:v.to(device=device,dtype=dtype) if v.is_floating_point()
                       else v.to(device) for k,v in inputs.items()}
             with torch.inference_mode():
                 ids = model.generate(**inputs,max_new_tokens=128,num_beams=1,do_sample=False)
             raw = processor.batch_decode(ids,skip_special_tokens=False)[0]
             parsed = processor.post_process_generation(raw,task=task,image_size=image.size)
-            emit({'boxes':environmental_boxes(parsed.get(task))})
+            emit({'boxes':plate_masks(parsed.get(task))})
 
 
 if __name__ == '__main__':
