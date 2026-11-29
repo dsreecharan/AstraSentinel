@@ -14,6 +14,8 @@ from awareness_panel import AwarenessPanel
 from session_counter import SessionCounter, review_candidates
 from session_reporting import ReportRecorder
 from session_archive import SessionArchive
+from scene_context import ContextWorker
+from scene_context_panel import ContextPanel
 
 BG='#101720'; PANEL='#1a2532'; LINE='#344456'; FG='#e9eff6'; MUTED='#a0afbf'; ACCENT='#59d7b0'; WARN='#ffc582'
 
@@ -30,6 +32,8 @@ class Console:
         self.full=False; self.photo=None; self.render_key=None; self.displayed=None; self.frozen=None
         self.last_logs=None; self.last_table=None; self.last_log_time=0; self.last_ai_error=None
         self.awareness=None
+        self.context_worker=ContextWorker(self.feed)
+        self.context_panel=None
         self.session=SessionCounter()
         self.recorder=ReportRecorder()
         self.archive=None
@@ -84,6 +88,7 @@ class Console:
             self.label(cell,key,8).pack(anchor='w',padx=7,pady=(5,0)); self.metrics[key]=self.label(cell,'—',15,FG,True); self.metrics[key].pack(anchor='w',padx=7,pady=(0,5))
         logs_head=tk.Frame(center,bg=PANEL); logs_head.pack(fill='x'); self.label(logs_head,'DIAGNOSTICS',9,ACCENT,True).pack(side='left',padx=9)
         self.button(logs_head,'Copy',self.copy_logs).pack(side='right',padx=4,pady=2)
+        self.button(logs_head,'Scene context',self.open_context).pack(side='right',padx=4,pady=2)
         self.log_text=tk.Text(center,height=4,bg=PANEL,fg=MUTED,font=('Consolas',9),relief='flat',state='disabled',wrap='word'); self.log_text.pack(fill='x')
         self.section(right,'03  /  AI PERCEPTION')
         self.model=tk.StringVar(value='yolo11s.pt'); self.device=tk.StringVar(value='CUDA GPU'); self.category=tk.StringVar(value='People + vehicles')
@@ -115,6 +120,14 @@ class Console:
             self.awareness=AwarenessPanel(self.root,self.close_awareness,self.review_counts,self.export_session,self.toggle_recording)
         else:
             self.awareness.window.lift()
+    def open_context(self):
+        if self.context_panel is None:
+            self.context_panel=ContextPanel(self.root,self.context_worker,self.close_context)
+        else:
+            self.context_panel.window.lift()
+    def close_context(self):
+        if self.context_panel is not None:
+            self.context_panel.close(); self.context_panel=None
     def begin_archive(self):
         self.archive=None
         self.archive_error=''
@@ -197,6 +210,7 @@ class Console:
     def connect(self): self.frozen=None; self.feed.start(URL,self.mode.get()=='Low latency')
     def disconnect(self):
         self.finish_archive(time.monotonic(),'Disconnected by operator')
+        self.context_worker.stop()
         self.frozen=None; self.detector.stop(); self.feed.stop()
     def sync_profile(self,*_):
         self.model.set(model_for_profile(self.model.get(), self.category.get()))
@@ -256,6 +270,8 @@ class Console:
         if self.session.active and self.session.session_id!=old_id:
             self.begin_archive()
         self.recorder.tick(self.session,now)
+        if self.context_panel is not None:
+            self.context_panel.update(raw,now)
         if self.frozen: item=self.frozen
         elif self.view.get()=='AI overlay' and valid: item=(('ai',result.attempt,result.sequence),result.image,result.received,result)
         elif live:
@@ -305,7 +321,7 @@ class Console:
         self.root.after(30,self.tick)
     def close(self):
         self.finish_archive(time.monotonic(),'Console closed')
-        self.closed=True; self.close_awareness(); self.detector.stop(); self.feed.stop(); self.root.withdraw()
+        self.closed=True; self.close_context(); self.context_worker.stop(); self.close_awareness(); self.detector.stop(); self.feed.stop(); self.root.withdraw()
         # Only owned server is stopped. Do not block Tk during process cleanup.
         def cleanup():
             self.feed.close(); self.server.stop()
