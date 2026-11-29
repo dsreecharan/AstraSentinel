@@ -1,0 +1,86 @@
+using System;
+using DJI.WindowsSDK;
+using Windows.UI.Xaml;
+using Windows.UI.Xaml.Controls;
+using Windows.UI.Xaml.Navigation;
+using Windows.UI.Core;
+
+namespace DJIWindowsSDKSample.DJISDKInitializing
+{
+    public sealed partial class ActivatingPage : Page
+    {
+        // Replace only this value in the external, private SDK checkout.
+        private const string AppKey = "YOUR_WINDOWS_SDK_APP_KEY";
+
+        private bool autoRegistrationAttempted = false;
+        private bool registrationInProgress = false;
+        private bool isActivated = false;
+
+        public ActivatingPage()
+        {
+            InitializeComponent();
+            NavigationCacheMode = NavigationCacheMode.Required;
+            DJISDKManager.Instance.SDKRegistrationStateChanged
+                += Instance_SDKRegistrationEvent;
+            Loaded += ActivatingPage_Loaded;
+        }
+
+        private void ActivatingPage_Loaded(object sender, RoutedEventArgs e)
+        {
+            if (autoRegistrationAttempted)
+                return;
+            autoRegistrationAttempted = true;
+            RegisterSDK(AppKey);
+        }
+
+        private void RegisterSDK(string key)
+        {
+            if (registrationInProgress || isActivated)
+                return;
+
+            key = (key ?? string.Empty).Trim();
+            if (!System.Text.RegularExpressions.Regex.IsMatch(
+                key, @"\A[0-9a-fA-F]{24}\z"))
+            {
+                activationInformation.Text =
+                    "Invalid DJI Windows SDK App Key format.";
+                return;
+            }
+
+            registrationInProgress = true;
+            activationInformation.Text = "Registering DJI Windows SDK...";
+            try
+            {
+                DJISDKManager.Instance.RegisterApp(key);
+            }
+            catch (System.Exception ex)
+            {
+                registrationInProgress = false;
+                activationInformation.Text =
+                    "Registration exception: " + ex.GetType().Name;
+            }
+        }
+
+        private async void Instance_SDKRegistrationEvent(
+            SDKRegistrationState state, SDKError resultCode)
+        {
+            await Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
+            {
+                isActivated = state == SDKRegistrationState.Succeeded;
+                registrationInProgress = false;
+                activateStateTextBlock.Text =
+                    isActivated ? "Activated." : state.ToString();
+                activationInformation.Text =
+                    isActivated ? "Register success" : resultCode.ToString();
+            });
+        }
+
+        private void RegisterButton_Click(object sender, RoutedEventArgs e)
+        {
+            string key = activatingCodeTextBox.Text;
+            if (string.IsNullOrWhiteSpace(key))
+                key = AppKey;
+            RegisterSDK(key);
+        }
+    }
+}
