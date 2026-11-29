@@ -29,11 +29,11 @@ ALLOWED = frozenset({'Plate mask'})
 MAX_BOXES = 16
 
 
-def valid_box(box):
+def valid_box(box, size=SIZE):
     return (isinstance(box,(list,tuple)) and len(box)==4
             and all(type(v) in (int,float) and math.isfinite(v) for v in box)
-            and 0 <= box[0] < box[2] <= SIZE[0]
-            and 0 <= box[1] < box[3] <= SIZE[1]
+            and 0 <= box[0] < box[2] <= size[0]
+            and 0 <= box[1] < box[3] <= size[1]
             and box[2]-box[0]>=4 and box[3]-box[1]>=4)
 
 
@@ -55,7 +55,7 @@ def environmental_boxes(parsed):
     return tuple(out)
 
 
-def plate_masks(parsed):
+def plate_masks(parsed, size=SIZE):
     """Return fixed-label candidate masks; never model text or identifiers."""
     if not isinstance(parsed, dict):
         raise ValueError('Invalid plate-mask response')
@@ -68,7 +68,7 @@ def plate_masks(parsed):
         if not isinstance(label, str) or label.strip().lower() not in (
                 'vehicle registration plate', 'license plate', 'number plate'):
             continue
-        if not valid_box(box):
+        if not valid_box(box, size):
             continue
         item = ('Plate mask', tuple(box))
         if item not in out:
@@ -84,7 +84,7 @@ def coarse_frame(data):
     return Image.frombytes('RGB', (WIDTH,HEIGHT), data).resize(SIZE, Image.Resampling.BOX).tobytes()
 
 
-def decode_message(line):
+def decode_message(line, size=SIZE):
     if not line or len(line) > 4096 or not line.endswith(b'\n'):
         raise ValueError('Invalid worker message')
     value = json.loads(line)
@@ -100,7 +100,7 @@ def decode_message(line):
     out=[]
     for row in rows:
         if (not isinstance(row,list) or len(row)!=2 or not isinstance(row[0],str)
-                or row[0] not in ALLOWED or not valid_box(row[1])):
+                or row[0] not in ALLOWED or not valid_box(row[1], size)):
             raise ValueError('Unrecognized worker box')
         out.append((row[0],tuple(row[1])))
     return tuple(out)
@@ -111,6 +111,7 @@ class Context:
     primary: object
     boxes: tuple
     ms: float
+    input_size: tuple = SIZE
 
 
 def visible(result, raw, now):
@@ -127,7 +128,7 @@ def render_sample(result):
     # Draw on the exact annotated frame that supplied the coarse pixels.
     image=result.primary.image.copy()
     draw=ImageDraw.Draw(image)
-    sx,sy=image.width/SIZE[0],image.height/SIZE[1]
+    sx,sy=image.width/result.input_size[0],image.height/result.input_size[1]
     for label,box in result.boxes:
         x1,y1,x2,y2=box
         coords=(round(x1*sx),round(y1*sy),min(image.width-1,round(x2*sx)),
@@ -142,6 +143,14 @@ def render_sample(result):
 
 
 class ContextWorker:
+    input_size = SIZE
+
+    def worker_command(self, exe):
+        return [str(exe), '-u', str(Path(__file__).resolve()), '--worker']
+
+    def request_payload(self, primary):
+        return coarse_frame(primary.frame_data)
+
     def __init__(self, feed, detector):
         self.feed = feed
         self.detector = detector
@@ -190,7 +199,7 @@ class ContextWorker:
             if not exe.is_file():
                 raise FileNotFoundError('VLM environment missing')
             env = dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1')
-            proc = subprocess.Popen([str(exe), '-u', str(Path(__file__).resolve()), '--worker'],
+            proc = subprocess.Popen(self.worker_command(exe),
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, creationflags=CREATE_FLAGS,
                                     cwd=str(ROOT), env=env)
@@ -233,17 +242,17 @@ class ContextWorker:
                         break
                     self.deadline = now+15
                     self.status = 'Analyzing sampled frame'
-                payload = coarse_frame(primary.frame_data)
+                payload = self.request_payload(primary)
                 proc.stdin.write(payload)
                 proc.stdin.flush()
-                boxes = decode_message(proc.stdout.readline(4097))
+                boxes = decode_message(proc.stdout.readline(4097), self.input_size)
                 if boxes is None:
                     raise ValueError('Unexpected ready message')
                 ms = (time.monotonic()-now)*1000
                 with self.lock:
                     if self.event.is_set():
                         break
-                    self.result = Context(primary,boxes,ms)
+                    self.result = Context(primary,boxes,ms,self.input_size)
                     self.status, self.deadline = 'Experimental plate masks', None
                 self.event.wait(max(0., INTERVAL-(time.monotonic()-now)))
         except (OSError, ValueError, RuntimeError):

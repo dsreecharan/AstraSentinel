@@ -28,6 +28,7 @@ def valid_result(raw, result, now):
 class Console:
     record_label='Record CSV'
     recorder_factory=ReportRecorder
+    context_worker_factory=ContextWorker
     def __init__(self, root, feed=None, server=None, detector=None):
         self.root=root; self.feed=feed or Feed(); self.server=server or Server()
         self.detector=detector or Detector(self.feed)
@@ -36,7 +37,7 @@ class Console:
         self.diagnostics_open=False
         self.watermark_key=None
         self.last_logs=None; self.last_table=None; self.last_log_time=0; self.last_ai_error=None
-        self.context_worker=ContextWorker(self.feed,self.detector)
+        self.context_worker=self.context_worker_factory(self.feed,self.detector)
         self.combined_key=None; self.combined_image=None
         self.session=SessionCounter()
         self.recorder=self.recorder_factory()
@@ -312,7 +313,8 @@ class Console:
         fstate,fsample,factive=self.context_worker.snapshot()
         fvalid=ai=='Detecting' and florence_visible(fsample,raw,now)
         self.florence_toggle.configure(text='Stop Florence-2' if factive else 'Start Florence-2',state='normal' if factive or active else 'disabled')
-        note=fstate
+        fw,fh=self.context_worker.input_size
+        note=f'{fstate}\nInput: {fw} x {fh}'
         if fvalid:
             note+=f'\n{len(fsample.boxes)} candidate masks | {fsample.ms:.0f} ms'
         if self.florence_note.cget('text')!=note:
