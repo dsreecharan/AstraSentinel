@@ -6,5 +6,6 @@ if not exist ".venv\Scripts\python.exe" (
     pause
     exit /b 1
 )
+if exist "%ProgramFiles%\Tesseract-OCR\tesseract.exe" set "PATH=%ProgramFiles%\Tesseract-OCR;%PATH%"
 ".venv\Scripts\python.exe" plate_inspector.py
 if errorlevel 1 pause
