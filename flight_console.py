@@ -3,18 +3,17 @@ import ipaddress
 import time
 import threading
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, simpledialog
-from pathlib import Path
+from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageTk
 from integrated_feed import Feed, WIDTH, HEIGHT, URL, DIAGNOSTIC_FILE
 from integrated_server import Server, listening, local_ips
 from integrated_detection import Detector, Settings, counts, ROAD_CLASSES
 from perception_profiles import PROFILE_OPTIONS, WORLD_PROFILE, FUSION_PROFILE, WORLD_MODEL, model_for_profile
 from awareness_panel import AwarenessPanel
-from session_counter import SessionCounter, review_candidates
+from session_counter import SessionCounter
 from session_reporting import ReportRecorder
 from session_archive import SessionArchive
-from recording_export import export_ready, export_recording
+from recording_status import recording_note
 from scene_context import ContextWorker
 from scene_context_panel import ContextPanel
 
@@ -30,7 +29,7 @@ class Console:
         self.root=root; self.feed=feed or Feed(); self.server=server or Server()
         self.detector=detector or Detector(self.feed)
         self.closed=False; self.port=False; self.last_check=-10; self.check_busy=False
-        self.full=False; self.photo=None; self.render_key=None; self.displayed=None; self.frozen=None
+        self.full=False; self.photo=None; self.render_key=None; self.displayed=None
         self.last_logs=None; self.last_table=None; self.last_log_time=0; self.last_ai_error=None
         self.awareness=None
         self.context_worker=ContextWorker(self.feed)
@@ -72,7 +71,6 @@ class Console:
         self.connect_btn=self.button(left,'Connect video',self.connect,True); self.connect_btn.pack(fill='x',padx=12,pady=(8,3))
         self.disconnect_btn=self.button(left,'Disconnect video',self.disconnect); self.disconnect_btn.pack(fill='x',padx=12)
         self.section(left,'02  /  VIEW TOOLS')
-        self.freeze_btn=self.button(left,'Freeze displayed frame',self.freeze); self.freeze_btn.pack(fill='x',padx=12,pady=(0,4))
         self.button(left,'Save displayed snapshot',self.save).pack(fill='x',padx=12,pady=(0,4))
         self.button(left,'Fullscreen  F11',self.fullscreen).pack(fill='x',padx=12)
         self.label(left,'Monitoring only.\nPilot with RC / DJI GO 4.',9).pack(side='bottom',anchor='w',padx=12,pady=10)
@@ -84,8 +82,8 @@ class Console:
         self.button(top,'MK-III Observations',self.open_awareness).pack(side='left',padx=4,pady=4)
         recording_bar=tk.Frame(center,bg=PANEL); recording_bar.pack(fill='x',pady=(3,0))
         self.record_btn=self.button(recording_bar,'Record analytics',self.toggle_recording,True); self.record_btn.pack(side='left',padx=5,pady=4)
-        self.export_btn=self.button(recording_bar,'Export folder',self.export_recorded_folder)
         self.record_note=self.label(recording_bar,'Connect video to record',9); self.record_note.pack(side='left',padx=8,fill='x',expand=True)
+        self.record_note.configure(wraplength=420)
         self.canvas=tk.Canvas(center,bg='#090e15',highlightthickness=0); self.canvas.pack(fill='both',expand=True)
         self.detail=self.label(center,'Waiting for drone stream',9); self.detail.pack(fill='x',pady=5)
         metrics=tk.Frame(center,bg=BG); metrics.pack(fill='x',pady=(0,7)); self.metrics={}
@@ -123,7 +121,7 @@ class Console:
         self.label(p,label,8,MUTED,True).pack(anchor='w',padx=12,pady=(5,2)); c=ttk.Combobox(p,textvariable=var,values=values,state='normal' if editable else 'readonly',width=width); c.pack(fill='x',padx=12); return c
     def open_awareness(self):
         if self.awareness is None:
-            self.awareness=AwarenessPanel(self.root,self.close_awareness,self.review_counts)
+            self.awareness=AwarenessPanel(self.root,self.close_awareness)
         else:
             self.awareness.window.lift()
     def open_context(self):
@@ -152,18 +150,6 @@ class Console:
             except (OSError,ValueError,RuntimeError) as exc:
                 self.archive_error='Could not finalize archive: '+str(exc)
                 self.server.log(self.archive_error)
-    def export_session(self):
-        parent=self.awareness.window if self.awareness else self.root
-        if self.archive is None:
-            messagebox.showinfo('Export',self.archive_error or 'No session folder yet.',parent=parent); return
-        try:
-            if self.session.active:
-                path=self.archive.save_active(self.session,time.monotonic())
-                messagebox.showinfo('Export','Current summary saved:\n'+str(path),parent=parent)
-            else:
-                messagebox.showinfo('Export',self.archive.status,parent=parent)
-        except (OSError,ValueError) as exc:
-            messagebox.showerror('Export',str(exc),parent=parent)
     def toggle_recording(self):
         parent=self.root
         if self.recorder.active:
@@ -175,67 +161,15 @@ class Console:
             self.last_recorded_archive=self.archive
         except (OSError,ValueError,RuntimeError) as exc:
             messagebox.showerror('Record analytics',str(exc),parent=parent)
-    def export_recorded_folder(self):
-        archive=self.last_recorded_archive
-        if not export_ready(archive):
-            messagebox.showinfo('Export folder','Wait for a successful recording to finish.',parent=self.root); return
-        destination=filedialog.askdirectory(parent=self.root,title='Choose where to copy the recording folder',mustexist=True)
-        if not destination:
-            return
-        # Tk's native dialog may run the event loop; verify again after it closes.
-        if archive is not self.last_recorded_archive or not export_ready(archive):
-            messagebox.showinfo('Export folder','Recording changed or is finalizing. Try again when ready.',parent=self.root); return
-        try:
-            path=export_recording(archive,destination)
-            messagebox.showinfo('Export folder','Analytics folder exported:\n'+str(path),parent=self.root)
-        except (OSError,ValueError,RuntimeError) as exc:
-            messagebox.showerror('Export folder',str(exc),parent=self.root)
     def update_record_controls(self,live):
-        archive=self.last_recorded_archive
         rec=self.recorder
         busy=bool(rec.worker and rec.worker.is_alive())
         self.record_btn.configure(text='Stop recording' if rec.active else 'Record analytics',
                                   bg=WARN if rec.active else ACCENT,
                                   state='normal' if rec.active or (live and self.session.active and self.archive is not None and not busy) else 'disabled')
-        ready=not rec.active and export_ready(archive)
-        if ready:
-            if not self.export_btn.winfo_manager():
-                self.export_btn.pack(side='right',padx=5,pady=4)
-        else:
-            self.export_btn.pack_forget()
-        if rec.active or busy:
-            note=rec.status
-        elif archive is not None:
-            note=archive.status if archive.finished and not ready else archive.recorder.status
-            if ready:
-                note='Recording saved — export folder available'
-        else:
-            note=self.archive_error or ('Ready to record analytics' if live else 'Connect video to record')
-        self.record_note.configure(text=note)
-    def review_counts(self):
-        # Optional aggregate reference counts only; no image or identity records.
-        parent=self.awareness.window if self.awareness else self.root
-        item=self.frozen
-        if not self.session.active or not item or item[3] is None:
-            messagebox.showinfo('Count review','Freeze a displayed AI frame during an active session first.',parent=parent)
-            return
-        result=item[3]; profile=self.category.get(); started=self.session.started
-        if result.attempt!=self.session.attempt or result.received<started-1:
-            messagebox.showinfo('Count review','Select a frame from the current session.',parent=parent)
-            return
-        p,v=review_candidates(result,profile)
-        people=vehicles=None
-        if p is not None and result.sequence>self.session.people_review.last_sequence:
-            people=simpledialog.askinteger('Reference count','Count all visible people in this frozen frame manually, including missed detections. Cancel to skip.',minvalue=0,parent=parent)
-        if v is not None and result.sequence>self.session.vehicle_review.last_sequence:
-            vehicles=simpledialog.askinteger('Reference count','Count visible cars, motorcycles, buses, trucks and bicycles in this same frame. Count each once. Cancel to skip.',minvalue=0,parent=parent)
-        if self.session.started!=started or not self.session.active or self.frozen is not item:
-            messagebox.showinfo('Count review','Session or frozen frame changed; review discarded.',parent=parent)
-            return
-        if self.session.review(result,profile,people,vehicles):
-            messagebox.showinfo('Count review','Aggregate reference recorded. See reviewed count error in session summary.',parent=parent)
-        else:
-            messagebox.showinfo('Count review','No new reference recorded. Category may be unavailable, already reviewed, or skipped.',parent=parent)
+        note=recording_note(self.archive,self.last_recorded_archive,live,self.archive_error)
+        if self.record_note.cget('text')!=note:
+            self.record_note.configure(text=note)
     def close_awareness(self):
         if self.awareness is not None:
             self.awareness.close(); self.awareness=None
@@ -251,11 +185,11 @@ class Console:
         self.root.clipboard_clear(); self.root.clipboard_append(self.publish.get())
     def on_server(self): self.server.start(); self.last_check=-10
     def on_stop_server(self): self.disconnect(); self.server.stop(); self.last_check=-10
-    def connect(self): self.frozen=None; self.feed.start(URL,self.mode.get()=='Low latency')
+    def connect(self): self.feed.start(URL,self.mode.get()=='Low latency')
     def disconnect(self):
         self.finish_archive(time.monotonic(),'Disconnected by operator')
         self.context_worker.stop()
-        self.frozen=None; self.detector.stop(); self.feed.stop()
+        self.detector.stop(); self.feed.stop()
     def sync_profile(self,*_):
         self.model.set(model_for_profile(self.model.get(), self.category.get()))
         if self.category.get()==WORLD_PROFILE:
@@ -264,16 +198,12 @@ class Console:
             self.imgsz.set('960'); self.fps.set('15'); self.precision.set('FP32')
     def start_ai(self):
         if self.precision.get()=='FP16' and self.device.get()=='CPU': messagebox.showwarning('Precision','FP16 requires CUDA. Select FP32 for CPU.'); return
-        self.frozen=None; self.view.set('AI overlay'); self.last_ai_error=None
+        self.view.set('AI overlay'); self.last_ai_error=None
         self.detector.start(Settings(self.model.get(),self.device.get(),float(self.conf.get()),int(self.imgsz.get()),int(self.fps.get()),self.category.get(),self.precision.get()=='FP16'))
-    def stop_ai(self): self.frozen=None; self.detector.stop()
-    def change_view(self): self.frozen=None; self.render_key=None
-    def freeze(self):
-        if self.frozen: self.frozen=None
-        elif self.displayed: self.frozen=self.displayed
-        self.render_key=None
+    def stop_ai(self): self.detector.stop()
+    def change_view(self): self.render_key=None
     def save(self):
-        item=self.frozen or self.displayed
+        item=self.displayed
         if item is None: return
         img=item[1]; path=filedialog.asksaveasfilename(defaultextension='.png',filetypes=[('PNG','*.png')],initialfile=time.strftime('flight_%Y%m%d_%H%M%S.png'))
         if path:
@@ -317,8 +247,7 @@ class Console:
         self.update_record_controls(live)
         if self.context_panel is not None:
             self.context_panel.update(raw,now)
-        if self.frozen: item=self.frozen
-        elif self.view.get()=='AI overlay' and valid: item=(('ai',result.attempt,result.sequence),result.image,result.received,result)
+        if self.view.get()=='AI overlay' and valid: item=(('ai',result.attempt,result.sequence),result.image,result.received,result)
         elif live:
             key=('raw',attempt,frame.sequence)
             img=self.displayed[1] if self.displayed and self.displayed[0]==key else Image.frombytes('RGB',(WIDTH,HEIGHT),frame.data)
@@ -335,13 +264,12 @@ class Console:
         shown_result=item[3] if item else None
         if self.awareness is not None:
             self.awareness.update(shown_result if valid and shown_result is result else None,
-                                  self.category.get(),live,bool(self.frozen),self.view.get()=='AI overlay')
+                                  self.category.get(),live,False,self.view.get()=='AI overlay')
             self.awareness.update_session(self.session.report(now))
             self.awareness.update_recording(self.recorder)
             self.awareness.update_archive(self.archive_error or (self.archive.status if self.archive else 'No session folder'))
-        self.view_note.config(text='FROZEN' if self.frozen else 'AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg=WARN if self.frozen else ACCENT)
-        self.freeze_btn.config(text='Resume live' if self.frozen else 'Freeze displayed frame',state='normal' if item else 'disabled')
-        self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+('  |  AI pending — showing raw feed' if live and self.view.get()=='AI overlay' and not valid and not self.frozen else ''),wraplength=max(200,size[0]))
+        self.view_note.config(text='AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg=ACCENT)
+        self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+('  |  AI pending — showing raw feed' if live and self.view.get()=='AI overlay' and not valid else ''),wraplength=max(200,size[0]))
         values={'DECODE FPS':f'{decode:.1f}' if live else '—','AI FPS':f'{result.rate:.1f}' if valid else '—','AI WORK ms':f'{result.elapsed_ms:.1f}' if valid else '—','LOCAL AGE':f'{(now-item[2])*1000:.0f} ms' if item else '—','OBJECTS':str(len(shown_result.detections)) if shown_result else '—'}
         for k,v in values.items(): self.metrics[k].config(text=v)
         # Counts always correspond to displayed annotated frame, not a newer raw frame.
@@ -357,7 +285,7 @@ class Console:
             if timings or extra:
                 self.ai_device.config(text='Device: '+dev+'\n'+timings+'\n'+extra[:180])
             people=sum(d.label=='person' for d in shown_result.detections); vehicles=sum(d.label in ROAD_CLASSES and d.label!='person' for d in shown_result.detections)
-            self.summary.config(text=f'People {people}  |  Vehicles {vehicles}\n{len(shown_result.detections)} candidates'+(' (frozen)' if self.frozen else ''))
+            self.summary.config(text=f'People {people}  |  Vehicles {vehicles}\n{len(shown_result.detections)} candidates')
         else: self.summary.config(text='No annotated frame displayed')
         if now-self.last_log_time>.5:
             self.last_log_time=now; entries=tuple(sorted(self.server.get_logs()+logs,key=lambda x:x[0])[-30:])

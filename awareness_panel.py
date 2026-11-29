@@ -11,7 +11,7 @@ WARN='#ffc582'
 
 
 class AwarenessPanel:
-    def __init__(self,root,on_close,on_review=None,on_export=None,on_record=None):
+    def __init__(self,root,on_close):
         self.window=tk.Toplevel(root)
         self.window.title('AstraSentinel | MK-III Environmental Observations')
         self.window.configure(bg=BG)
@@ -41,20 +41,7 @@ class AwarenessPanel:
         self.session_text=self.label(session,'SESSION TOTALS | Waiting for fresh video',10,FG)
         self.session_text.configure(wraplength=550)
         self.session_text.pack(fill='x',padx=10,pady=8)
-        buttons=tk.Frame(session,bg=PANEL); buttons.pack(fill='x',padx=10,pady=(0,8))
-        tk.Button(buttons,text='Copy session summary',command=self.copy_session,bg='#344456',fg=FG,relief='flat').pack(side='left')
-        if on_review is not None:
-            tk.Button(buttons,text='Review frozen counts',command=on_review,bg='#344456',fg=FG,relief='flat').pack(side='left',padx=6)
-
-        self.label(session,'Recording and folder export are in the main console.',9,MUTED).pack(fill='x',padx=10,pady=(0,6))
-        self.record_btn=None
-        if on_export is not None or on_record is not None:
-            tools=tk.Frame(session,bg=PANEL); tools.pack(fill='x',padx=10,pady=(0,6))
-            if on_export is not None:
-                tk.Button(tools,text='Export session CSV',command=on_export,bg='#344456',fg=FG,relief='flat').pack(side='left')
-            if on_record is not None:
-                self.record_btn=tk.Button(tools,text='Record analytics',command=on_record,bg='#344456',fg=FG,relief='flat')
-                self.record_btn.pack(side='left',padx=6)
+        self.label(session,'Recording saves automatically from the main console.',9,MUTED).pack(fill='x',padx=10,pady=(0,6))
         self.record_status=self.label(session,'Not recording',9,MUTED)
         self.record_status.configure(wraplength=570)
         self.record_status.pack(fill='x',padx=10,pady=(0,6))
@@ -67,8 +54,6 @@ class AwarenessPanel:
             self.archive_status.configure(text=text)
 
     def update_recording(self,recorder):
-        if self.record_btn is not None:
-            self.record_btn.configure(text='Stop recording' if recorder.active else 'Record analytics',state='disabled' if recorder.worker and recorder.worker.is_alive() else 'normal')
         if self.record_status.cget('text')!=recorder.status:
             self.record_status.configure(text=recorder.status)
 
@@ -95,10 +80,6 @@ class AwarenessPanel:
     def update_session(self,text):
         if self.session_text.cget('text')!=text:
             self.session_text.configure(text=text)
-
-    def copy_session(self):
-        self.window.clipboard_clear()
-        self.window.clipboard_append(self.session_text.cget('text'))
 
     def close(self):
         self.window.destroy()
