@@ -1,9 +1,10 @@
-"""Coarse, camera-relative environmental semantic map, no individual spatial layer."""
+"""Camera-relative environmental cartography; no individual spatial layer."""
 from dataclasses import dataclass
 from pathlib import Path
 import threading
 import time
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from integrated_feed import WIDTH, HEIGHT
@@ -12,26 +13,32 @@ MODEL = "nvidia/segformer-b0-finetuned-ade-512-512"
 REVISION = "489d5cd81a0b59fab9b7ea758d3548ebe99677da"
 MODEL_DIR = Path(__file__).resolve().parents[1] / "models" / "segformer-b0"
 MODEL_FILES = ("config.json", "preprocessor_config.json", "model.safetensors")
-INPUT_SIZE = (160, 90)
-GRID = (16, 9)
+INPUT_SIZE = (320, 180)
+GRID = (80, 45)
 MAX_AGE = 4.0
 INTERVAL = 1.0
 PALETTE = (
-    ("Unknown", "#263440"),
-    ("Buildings", "#c3a477"),
-    ("Roads / paths", "#8995a1"),
-    ("Vegetation", "#31956b"),
-    ("Water", "#378ad3"),
-    ("Terrain", "#a58962"),
-    ("Sky", "#657d9f"),
+    ("Unknown", "#e9ece9"),
+    ("Buildings", "#c6c1b7"),
+    ("Roads / paths", "#ffffff"),
+    ("Vegetation", "#b9d8a7"),
+    ("Water", "#a8d7ed"),
+    ("Terrain", "#ddcfaf"),
+    ("Sky", "#d6e4ee"),
+    ("Walls / barriers", "#b7aaa0"),
+    ("Ground / floors", "#d5d3cb"),
+    ("Ceiling / roof", "#c9c9d2"),
 )
 GROUPS = {
-    1: {"building", "house", "skyscraper", "wall", "bridge", "tower"},
-    2: {"road", "sidewalk", "path", "runway"},
-    3: {"tree", "grass", "plant", "field", "flower", "palm"},
-    4: {"water", "sea", "river", "lake", "waterfall"},
+    1: {"building", "house", "skyscraper", "tower", "hovel"},
+    2: {"road", "sidewalk", "path", "runway", "street", "dirt track"},
+    3: {"tree", "grass", "plant", "field", "flower", "palm", "forest"},
+    4: {"water", "sea", "river", "lake", "waterfall", "swimming pool"},
     5: {"earth", "sand", "mountain", "rock", "hill", "land"},
     6: {"sky"},
+    7: {"wall", "fence", "railing", "bannister", "column", "pillar"},
+    8: {"floor", "ground"},
+    9: {"ceiling", "roof"},
 }
 VEHICLES = {"car", "truck", "bus", "motorcycle", "bicycle", "van",
             "auto rickshaw", "ambulance", "fire engine", "train", "boat", "airplane"}
@@ -43,24 +50,41 @@ def group_name(label):
     return next((i for i, names in GROUPS.items() if name in names), 0)
 
 
-def coarse_groups(ids, scores, labels, confidence=.45):
-    """Only environmental labels; no person/vehicle geometry in output."""
+def coarse_groups(ids, scores, labels, confidence=.40):
+    """Extract only static environmental groups; reject weak and tiny regions."""
     ids, scores = np.asarray(ids), np.asarray(scores)
-    if ids.shape != scores.shape or ids.ndim != 2:
+    if ids.shape != scores.shape or ids.ndim != 2 or not ids.size:
         raise ValueError("Invalid segmentation arrays")
     lookup = np.zeros(ids.shape, np.uint8)
     for idx in np.unique(ids):
-        lookup[(ids == idx) & np.isfinite(scores) & (scores >= confidence)] = group_name(labels.get(int(idx), ""))
-    # Output coarse cells; majority of all pixels, not only known pixels.
+        group = group_name(labels.get(int(idx), ""))
+        if group:
+            lookup[(ids == idx) & np.isfinite(scores) & (scores >= confidence)] = group
+    # Area voting avoids nearest-neighbor promotion of unsupported pixels.
     grid = np.zeros((GRID[1], GRID[0]), np.uint8)
-    for y, rows in enumerate(np.array_split(lookup, GRID[1], axis=0)):
-        for x, cell in enumerate(np.array_split(rows, GRID[0], axis=1)):
-            if cell.size:
-                counts = np.bincount(cell.ravel(), minlength=len(PALETTE))
-                best = int(counts.argmax())
-                if counts[best] >= .6 * cell.size:
-                    grid[y, x] = best
+    for group in range(1, len(PALETTE)):
+        coverage = cv2.resize((lookup == group).astype(np.float32), GRID,
+                              interpolation=cv2.INTER_AREA)
+        grid[coverage >= .60] = group
+    for group in range(1, len(PALETTE)):
+        count, components, stats, _ = cv2.connectedComponentsWithStats(
+            (grid == group).astype(np.uint8), connectivity=8)
+        for i in range(1, count):
+            if stats[i, cv2.CC_STAT_AREA] < 6:
+                grid[components == i] = 0
     return grid
+
+
+def region_contours(grid):
+    """Simplified environmental outlines, in local image coordinates only."""
+    for group in range(1, len(PALETTE)):
+        mask = (grid == group).astype(np.uint8)
+        contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            if cv2.contourArea(contour) >= 3:
+                polygon = cv2.approxPolyDP(contour, .65, True)
+                if len(polygon) >= 3:
+                    yield group, polygon.reshape(-1, 2)
 
 
 def aggregate(result):
@@ -71,37 +95,46 @@ def aggregate(result):
 
 
 def render(grid, counts=None):
-    if grid.shape != (GRID[1], GRID[0]):
-        raise ValueError("Invalid map dimensions")
-    canvas = Image.new("RGB", (1280, 720), "#101820")
+    if grid.shape != (GRID[1], GRID[0]) or np.any(grid >= len(PALETTE)) or np.any(grid < 0):
+        raise ValueError("Invalid map dimensions or labels")
+    canvas = Image.new("RGB", (1280, 720), "#f8f9fa")
     d = ImageDraw.Draw(canvas)
     def font(n):
         try:
             return ImageFont.truetype("arial.ttf", n)
         except OSError:
             return ImageFont.load_default()
-    d.text((24, 16), "ASTRASENTINEL / LIVE 2D SEMANTIC MAP", font=font(29), fill="#edf4fa")
-    d.text((24, 57), "Camera-relative environmental estimates | No GPS or overhead rectification",
-           font=font(17), fill="#a8baca")
-    x0,y0,w,h = 24,100,960,540
-    for y in range(GRID[1]):
-        for x in range(GRID[0]):
-            i = int(grid[y,x])
-            d.rectangle((x0+x*60,y0+y*60,x0+x*60+59,y0+y*60+59),
-                        fill=PALETTE[i][1], outline="#19252d")
-    d.text((1005, 105), "MAP LEGEND", font=font(20), fill="#edf4fa")
+    ink, muted = "#273b47", "#65747d"
+    d.text((24, 15), "ASTRASENTINEL MAPS", font=font(30), fill=ink)
+    d.text((24, 55), "Live camera-relative cartography | Not an overhead or geographic map",
+           font=font(17), fill=muted)
+    x0, y0, w, h = 24, 100, 960, 540
+    colors = np.array([tuple(bytes.fromhex(color[1:])) for _, color in PALETTE], np.uint8)
+    # Preserve the actual classified region mask, including unknown holes.
+    map_image = Image.fromarray(colors[grid.astype(np.intp)]).resize((w,h), Image.Resampling.NEAREST)
+    canvas.paste(map_image, (x0,y0))
+    d.rectangle((x0,y0,x0+w-1,y0+h-1),outline="#b7c0bd",width=1)
+    for group, polygon in region_contours(grid):
+        points = [(x0+int((x+.5)*w/GRID[0]), y0+int((y+.5)*h/GRID[1])) for x,y in polygon]
+        edge = {1:"#a9a49b",2:"#bdc5c6",3:"#8eb581",4:"#7ebbd8",
+                5:"#c2ad83",6:"#b7ccd9",7:"#9f9185",8:"#bab8ae",9:"#aeb0bd"}[group]
+        d.line(points+[points[0]],fill=edge,width=2,joint="curve")
+    d.text((1005, 105), "MAP LEGEND", font=font(20), fill=ink)
     for i,(name,color) in enumerate(PALETTE):
-        yy=151+i*47
-        d.rectangle((1005,yy,1025,yy+20), fill=color)
+        yy=142+i*34
+        d.rectangle((1005,yy,1025,yy+20), fill=color, outline="#b6bdc0")
         pct=100*np.count_nonzero(grid==i)/grid.size
-        d.text((1035,yy), f"{name}  {pct:.0f}%", font=font(17), fill="#d7e3eb")
-    d.text((1005, 505), "FRAME TOTALS", font=font(20), fill="#edf4fa")
+        d.text((1035,yy), f"{name} {pct:.0f}%", font=font(16), fill=ink)
+    d.text((1005, 499), "FRAME TOTALS", font=font(20), fill=ink)
     lines = ("YOLO not available",) if counts is None else (
         f"People: {counts[0]}", f"Vehicles: {counts[1]}")
     for i,line in enumerate(lines):
-        d.text((1005,543+i*30),line,font=font(18),fill="#d7e3eb")
-    d.text((24, 661), "Coarse semantic cells; uncertain and unsupported categories remain unknown.",
-           font=font(18), fill="#a8baca")
+        d.text((1005,536+i*27),line,font=font(18),fill=ink)
+    coverage=100*np.count_nonzero(grid)/grid.size
+    note = ("Low recognized coverage: try a clearer, downward-looking view."
+            if coverage < 20 else "Observed surfaces only; outlines are estimated, not surveyed footprints.")
+    d.text((24, 658), f"Recognized coverage: {coverage:.0f}% | {note}",
+           font=font(17), fill=muted)
     return canvas
 
 
@@ -122,7 +155,7 @@ class Backend:
     def predict(self, data):
         # Reduce resolution before inference; never render original pixels.
         frame = Image.frombytes("RGB",(WIDTH,HEIGHT),data).resize(INPUT_SIZE,Image.Resampling.BOX)
-        inputs = self.processor(images=frame, return_tensors="pt")
+        inputs = self.processor(images=frame, size={"height":288,"width":512}, return_tensors="pt")
         with self.torch.inference_mode():
             logits = self.model(**inputs).logits
             score, ids = logits.softmax(dim=1).max(dim=1)

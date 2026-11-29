@@ -5,7 +5,7 @@ in the existing flight console. Model runs on CPU at most once per second
 while selected. Existing YOLO is unchanged. If available, its exact source
 frame is used and only whole-frame person/vehicle counts are displayed.
 No individual markers, tracks or coordinate exports. Otherwise use raw
-feed and mark YOLO counts unavailable. Environmental grid is camera-relative,
+feed and mark YOLO counts unavailable. Environmental cartography is camera-relative,
 not a top-down conversion. No unobserved regions are inferred.
 
 Existing .venv only. Check transformers first. If missing, preview and install:
@@ -23,8 +23,13 @@ same revision as the worker:
 The model runs offline from models/segformer-b0, using the full pinned revision.
 Setup verifies the weights checksum and performs a synthetic-frame smoke test. ADE20K is not aerial-specific; verify
 accuracy with controlled footage and review model license before deployment.
-Input is reduced to 160x90 and output to 16x9 environmental cells. Unknown,
-uncertain and unsupported classes stay unclassified. CPU latency and
+Input is reduced to 320x180 and preprocessed at 512x288 to preserve aspect ratio.
+Output is 80x45 environmental cells, rendered as contiguous colored regions with
+simplified contour outlines in a light cartographic palette. Added walls,
+barriers, floors and ceilings for indoor tests. Only static environmental
+labels above confidence .40 with 60% cell support and at least six connected
+cells are rendered. Unknown holes remain unclassified. No new dependencies.
+Percentages describe image-region coverage, not real land area. CPU latency and
 accuracy must be measured; stale samples are suppressed. No map persistence
 or geographic registration. Existing snapshot button can save the rendered map.
 Switch away and back to retry after a model error.
