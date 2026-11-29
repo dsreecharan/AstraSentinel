@@ -9,7 +9,7 @@ from integrated_feed import Feed, WIDTH, HEIGHT, URL, DIAGNOSTIC_FILE
 from integrated_server import Server, listening, local_ips
 from integrated_detection import Detector, Settings, counts, ROAD_CLASSES
 from perception_profiles import PROFILE_OPTIONS, WORLD_PROFILE, FUSION_PROFILE, WORLD_MODEL, model_for_profile
-from awareness_panel import AwarenessPanel
+from inline_observations import frame_text, session_text
 from session_counter import SessionCounter
 from session_reporting import ReportRecorder
 from session_archive import SessionArchive
@@ -31,7 +31,6 @@ class Console:
         self.closed=False; self.port=False; self.last_check=-10; self.check_busy=False
         self.full=False; self.photo=None; self.render_key=None; self.displayed=None
         self.last_logs=None; self.last_table=None; self.last_log_time=0; self.last_ai_error=None
-        self.awareness=None
         self.context_worker=ContextWorker(self.feed)
         self.context_panel=None
         self.session=SessionCounter()
@@ -79,7 +78,6 @@ class Console:
         for choice in ('Raw video','AI overlay'):
             tk.Radiobutton(top,text=choice,value=choice,variable=self.view,command=self.change_view,bg=PANEL,fg=FG,selectcolor=LINE,activebackground=PANEL,activeforeground=FG,indicatoron=False,bd=0,padx=12,pady=8).pack(side='left',padx=3,pady=4)
         self.view_note=self.label(top,'WAITING',9,ACCENT,True); self.view_note.pack(side='right',padx=10)
-        self.button(top,'MK-III Observations',self.open_awareness).pack(side='left',padx=4,pady=4)
         recording_bar=tk.Frame(center,bg=PANEL); recording_bar.pack(fill='x',pady=(3,0))
         self.record_btn=self.button(recording_bar,'Record analytics',self.toggle_recording,True); self.record_btn.pack(side='left',padx=5,pady=4)
         self.record_note=self.label(recording_bar,'Connect video to record',9); self.record_note.pack(side='left',padx=8,fill='x',expand=True)
@@ -90,6 +88,9 @@ class Console:
         for i,key in enumerate(('DECODE FPS','AI FPS','AI WORK ms','LOCAL AGE','OBJECTS')):
             metrics.grid_columnconfigure(i,weight=1,uniform='metric'); cell=tk.Frame(metrics,bg=PANEL); cell.grid(row=0,column=i,sticky='nsew',padx=(0,4))
             self.label(cell,key,8).pack(anchor='w',padx=7,pady=(5,0)); self.metrics[key]=self.label(cell,'—',15,FG,True); self.metrics[key].pack(anchor='w',padx=7,pady=(0,5))
+        observations=tk.Frame(center,bg=PANEL); observations.pack(fill='x',pady=(0,5))
+        self.frame_observations=self.label(observations,'Frame observations | Waiting for AI',9); self.frame_observations.pack(fill='x',padx=8,pady=(4,1))
+        self.session_observations=self.label(observations,'Session totals | Waiting for video',9,FG); self.session_observations.pack(fill='x',padx=8,pady=(1,4))
         logs_head=tk.Frame(center,bg=PANEL); logs_head.pack(fill='x'); self.label(logs_head,'DIAGNOSTICS',9,ACCENT,True).pack(side='left',padx=9)
         self.button(logs_head,'Copy',self.copy_logs).pack(side='right',padx=4,pady=2)
         self.button(logs_head,'Scene context',self.open_context).pack(side='right',padx=4,pady=2)
@@ -119,11 +120,6 @@ class Console:
     def section(self,p,text): self.label(p,text,10,ACCENT,True).pack(anchor='w',padx=12,pady=(11,5))
     def combo(self,p,label,var,values,editable=False,width=18):
         self.label(p,label,8,MUTED,True).pack(anchor='w',padx=12,pady=(5,2)); c=ttk.Combobox(p,textvariable=var,values=values,state='normal' if editable else 'readonly',width=width); c.pack(fill='x',padx=12); return c
-    def open_awareness(self):
-        if self.awareness is None:
-            self.awareness=AwarenessPanel(self.root,self.close_awareness)
-        else:
-            self.awareness.window.lift()
     def open_context(self):
         if self.context_panel is None:
             self.context_panel=ContextPanel(self.root,self.context_worker,self.close_context)
@@ -170,9 +166,6 @@ class Console:
         note=recording_note(self.archive,self.last_recorded_archive,live,self.archive_error)
         if self.record_note.cget('text')!=note:
             self.record_note.configure(text=note)
-    def close_awareness(self):
-        if self.awareness is not None:
-            self.awareness.close(); self.awareness=None
     def refresh_ips(self):
         ips=local_ips(); self.ipbox['values']=ips
         if ips and self.ip.get() not in ips: self.ip.set(ips[0])
@@ -262,12 +255,13 @@ class Console:
             else: self.canvas.create_text(size[0]//2,size[1]//2,text='NO FRESH VIDEO\nConnect DJI GO 4 to the local RTMP server',fill=MUTED,font=('Segoe UI',13),justify='center',width=max(100,size[0]-35))
             self.render_key=key
         shown_result=item[3] if item else None
-        if self.awareness is not None:
-            self.awareness.update(shown_result if valid and shown_result is result else None,
-                                  self.category.get(),live,False,self.view.get()=='AI overlay')
-            self.awareness.update_session(self.session.report(now))
-            self.awareness.update_recording(self.recorder)
-            self.awareness.update_archive(self.archive_error or (self.archive.status if self.archive else 'No session folder'))
+        frame_line=frame_text(shown_result if valid and shown_result is result else None,
+                              self.category.get(),live,self.view.get()=='AI overlay')
+        session_line=session_text(self.session,now)
+        for widget,text in ((self.frame_observations,frame_line),(self.session_observations,session_line)):
+            wrap=max(180,size[0]-20)
+            if widget.cget('text')!=text or int(widget.cget('wraplength'))!=wrap:
+                widget.configure(text=text,wraplength=wrap)
         self.view_note.config(text='AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg=ACCENT)
         self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+('  |  AI pending — showing raw feed' if live and self.view.get()=='AI overlay' and not valid else ''),wraplength=max(200,size[0]))
         values={'DECODE FPS':f'{decode:.1f}' if live else '—','AI FPS':f'{result.rate:.1f}' if valid else '—','AI WORK ms':f'{result.elapsed_ms:.1f}' if valid else '—','LOCAL AGE':f'{(now-item[2])*1000:.0f} ms' if item else '—','OBJECTS':str(len(shown_result.detections)) if shown_result else '—'}
@@ -294,7 +288,7 @@ class Console:
         self.root.after(30,self.tick)
     def close(self):
         self.finish_archive(time.monotonic(),'Console closed')
-        self.closed=True; self.close_context(); self.context_worker.stop(); self.close_awareness(); self.detector.stop(); self.feed.stop(); self.root.withdraw()
+        self.closed=True; self.close_context(); self.context_worker.stop(); self.detector.stop(); self.feed.stop(); self.root.withdraw()
         # Only owned server is stopped. Do not block Tk during process cleanup.
         def cleanup():
             self.feed.close(); self.server.stop()
