@@ -8,9 +8,10 @@ from PIL import Image, ImageTk
 from integrated_feed import Feed, WIDTH, HEIGHT, URL, DIAGNOSTIC_FILE
 from integrated_server import Server, listening, local_ips
 from integrated_detection import Detector, Settings, counts, ROAD_CLASSES
-from perception_profiles import PROFILE_OPTIONS, WORLD_PROFILE, FUSION_PROFILE, WORLD_MODEL, model_for_profile
-from custom_pt import CUSTOM_PT, CUSTOM_PROFILE
+from perception_profiles import WORLD_PROFILE, FUSION_PROFILE
+from custom_pt import CUSTOM_PT
 from open_images_pt import OIV7_MODEL
+from console_model_options import MODEL_OPTIONS, model_selection
 from inline_observations import frame_text, session_text
 from session_counter import SessionCounter
 from session_reporting import ReportRecorder
@@ -115,11 +116,10 @@ class Console:
         self.diag_btn=self.button(logs_head,'Show logs',self.toggle_diagnostics); self.diag_btn.pack(side='right',padx=4,pady=2)
         self.log_text=tk.Text(center,height=4,bg=PANEL,fg=MUTED,font=('Consolas',9),relief='flat',state='disabled',wrap='word')
         self.section(right,'05  /  AI PERCEPTION')
-        self.model=tk.StringVar(value='yolo11s.pt'); self.device=tk.StringVar(value='CUDA GPU'); self.category=tk.StringVar(value='People + vehicles')
+        self.model=tk.StringVar(value='yolo11s.pt'); self.device=tk.StringVar(value='CUDA GPU')
         self.imgsz=tk.StringVar(value='960'); self.conf=tk.StringVar(value='0.30'); self.fps=tk.StringVar(value='30'); self.precision=tk.StringVar(value='FP32')
-        self.fields=[self.combo(right,'MODEL',self.model,['yolo11n.pt','yolo11s.pt','yolo11m.pt','yolo11l.pt','yolo11x.pt','yolov8n.pt',CUSTOM_PT,OIV7_MODEL]),self.combo(right,'COMPUTE',self.device,['CUDA GPU','Auto','CPU']),self.combo(right,'CLASSES',self.category,PROFILE_OPTIONS)]
+        self.fields=[self.combo(right,'MODEL',self.model,MODEL_OPTIONS),self.combo(right,'COMPUTE',self.device,['CUDA GPU','Auto','CPU'])]
         self.fields[0].bind('<<ComboboxSelected>>',self.on_model_selected)
-        self.category.trace_add('write', self.sync_profile)
         self.plate_mode=tk.StringVar(value='Off')
         self.plate_mode_box=self.combo(right,'LIVE TEST TARGET',self.plate_mode,['Off','Fictional marker test'])
         self.plate_mode_box.bind('<<ComboboxSelected>>',lambda _:self.change_target_mode())
@@ -229,20 +229,19 @@ class Console:
         self.stop_florence(); self.stop_target()
         self.detector.stop(); self.feed.stop()
     def on_model_selected(self,event=None):
-        if self.model.get() in (CUSTOM_PT,OIV7_MODEL):
-            self.category.set(CUSTOM_PROFILE)
+        model,profile=model_selection(self.model.get())
+        if model in (CUSTOM_PT,OIV7_MODEL):
             self.imgsz.set('640'); self.fps.set('10'); self.precision.set('FP32')
-    def sync_profile(self,*_):
-        self.model.set(model_for_profile(self.model.get(), self.category.get()))
-        if self.category.get()==WORLD_PROFILE:
+        elif profile==WORLD_PROFILE:
             self.imgsz.set('640'); self.fps.set('5'); self.precision.set('FP32')
-        elif self.category.get()==FUSION_PROFILE:
+        elif profile==FUSION_PROFILE:
             self.imgsz.set('960'); self.fps.set('15'); self.precision.set('FP32')
     def start_ai(self):
         if self.model.get() in (CUSTOM_PT,OIV7_MODEL) and not messagebox.askyesno('Trusted checkpoint only',f'PyTorch .pt checkpoints can execute code when loaded. Continue only if you trust the source of {self.model.get()}. Only general people/vehicle categories are enabled.',parent=self.root): return
         if self.precision.get()=='FP16' and self.device.get()=='CPU': messagebox.showwarning('Precision','FP16 requires CUDA. Select FP32 for CPU.'); return
         self.view.set('AI overlay'); self.last_ai_error=None
-        self.detector.start(Settings(self.model.get(),self.device.get(),float(self.conf.get()),int(self.imgsz.get()),int(self.fps.get()),self.category.get(),self.precision.get()=='FP16'))
+        model,profile=model_selection(self.model.get())
+        self.detector.start(Settings(model,self.device.get(),float(self.conf.get()),int(self.imgsz.get()),int(self.fps.get()),profile,self.precision.get()=='FP16'))
     def stop_ai(self): self.stop_florence(); self.stop_target(); self.detector.stop()
     def change_view(self): self.render_key=None
     def save(self):
@@ -324,8 +323,9 @@ class Console:
         self.start_server.config(state='disabled' if owned or self.port else 'normal'); self.stop_server.config(state='normal' if owned else 'disabled')
         self.connect_btn.config(state='disabled' if reader else 'normal'); self.disconnect_btn.config(state='normal' if reader else 'disabled')
         self.ai_start.config(state='disabled' if active else 'normal'); self.ai_stop.config(state='normal' if active else 'disabled')
-        for i,field in enumerate(self.fields):
-            field.config(state='disabled' if active or (i==0 and self.category.get()==WORLD_PROFILE) or (i==2 and self.model.get() in (CUSTOM_PT,OIV7_MODEL)) else 'readonly')
+        for field in self.fields:
+            field.config(state='disabled' if active else 'readonly')
+        _,profile=model_selection(self.model.get())
         self.badge.config(text='LIVE' if live else status.upper(),fg=ACCENT if live else WARN)
         self.ai_status.config(text=ai,fg=WARN if ai.startswith('Error') else ACCENT); self.ai_device.config(text='Device: '+dev)
         if ai.startswith('Error') and self.last_ai_error!=ai: self.last_ai_error=ai; self.server.log('AI '+ai)
@@ -334,7 +334,7 @@ class Console:
             self.finish_archive(now,'Stream ended or reader restarted')
         old_id=self.session.session_id
         self.session.update(now,live,attempt,result if valid and ai=='Detecting' else None,
-                            self.category.get(),stream_open=status=='Live')
+                            profile,stream_open=status=='Live')
         if self.session.active and self.session.session_id!=old_id:
             self.begin_archive()
         self.recorder.tick(self.session,now)
@@ -394,7 +394,7 @@ class Console:
         layout_width=max(1,self.canvas.winfo_width())
         shown_result=item[3] if item else None
         frame_line=frame_text(shown_result if target_shown or combined or (valid and shown_result is result) else None,
-                              self.category.get(),live,self.view.get()!='Raw video')
+                              profile,live,self.view.get()!='Raw video')
         if target_shown or combined:
             frame_line='Sampled YOLO observations | '+frame_line
         session_line=session_text(self.session,now)
