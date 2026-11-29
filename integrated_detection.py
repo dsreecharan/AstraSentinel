@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent
 from perception_profiles import ROAD_CLASSES, WORLD_PROFILE, FUSION_PROFILE, WORLD_MODEL, WORLD_PROMPTS, class_ids, model_for_profile, fps_for_profile
 from perception_fusion import Cadence, fuse
 from custom_pt import CUSTOM_PT, CUSTOM_PROFILE, validated_names
+from open_images_pt import OIV7_MODEL, oiv7_names
 
 @dataclass(frozen=True)
 class Settings:
@@ -82,13 +83,14 @@ class YoloBackend:
         self.device = 0 if cuda and config.device != 'CPU' else 'cpu'
         self.description = ('CUDA: '+torch.cuda.get_device_name(0)) if self.device == 0 else 'CPU (no CUDA acceleration)'
         self.custom = config.model == CUSTOM_PT
-        if self.custom and config.category != CUSTOM_PROFILE:
-            raise ValueError('Select People + vehicles for trained.pt.')
+        self.oiv7 = config.model == OIV7_MODEL
+        if (self.custom or self.oiv7) and config.category != CUSTOM_PROFILE:
+            raise ValueError('Select People + vehicles for the local checkpoint.')
         # Local weights are preferred. The custom file must exist locally.
         model_name = model_for_profile(config.model, config.category)
         local = ROOT / model_name
-        if self.custom and not local.is_file():
-            raise FileNotFoundError(f'Place {CUSTOM_PT} in {ROOT}')
+        if (self.custom or self.oiv7) and not local.is_file():
+            raise FileNotFoundError(f'Place {model_name} in {ROOT}')
         source = str(local) if local.is_file() else model_name
         self.experimental = config.category == WORLD_PROFILE
         if self.experimental:
@@ -104,6 +106,12 @@ class YoloBackend:
                 self.custom_names = validated_names(self.model.names)
                 self.classes = list(self.custom_names)
                 self.description += ' | Custom PT'
+            elif self.oiv7:
+                if self.model.task != 'detect':
+                    raise ValueError('Open Images V7 must be a detection checkpoint.')
+                self.oiv7_names = oiv7_names(self.model.names)
+                self.classes = list(self.oiv7_names)
+                self.description += ' | Open Images V7'
             else:
                 self.classes = class_ids(self.model.names, config.category)
         self.description += ' | Experimental World' if self.experimental else ''
@@ -123,11 +131,15 @@ class YoloBackend:
         if self.device == 0 and not actual.startswith('cuda'):
             raise RuntimeError(f'Requested CUDA but active predictor is {actual}')
         self.description = f'{actual} | {"FP16" if self.cfg.half and self.device == 0 else "FP32"}' + (' | Experimental World' if self.experimental else '')
-        source = 'Custom PT' if self.custom else 'World' if self.experimental else 'COCO'
+        source = 'Open Images V7' if self.oiv7 else 'Custom PT' if self.custom else 'World' if self.experimental else 'COCO'
         if self.custom:
             if validated_names(r.names) != self.custom_names:
                 raise RuntimeError('Custom checkpoint class metadata changed during inference.')
             self.description += ' | Custom PT'
+        if self.oiv7:
+            if oiv7_names(r.names) != self.oiv7_names:
+                raise RuntimeError('Open Images V7 class metadata changed during inference.')
+            self.description += ' | Open Images V7'
         if r.boxes is None:
             self.model_times = ((source,(time.perf_counter()-start)*1000),)
             return ()
@@ -136,7 +148,10 @@ class YoloBackend:
         classes = r.boxes.cls.detach().cpu().tolist()
         if self.custom and any(c != int(c) or int(c) not in self.custom_names for c in classes):
             raise RuntimeError('Custom checkpoint returned an unexpected class index.')
-        detections = tuple(Detection(tuple(b),str(r.names[int(c)]),float(s),source) for b,s,c in zip(boxes,scores,classes))
+        if self.oiv7 and any(c != int(c) or int(c) not in self.oiv7_names for c in classes):
+            raise RuntimeError('Open Images V7 returned an out-of-profile class.')
+        names = self.oiv7_names if self.oiv7 else r.names
+        detections = tuple(Detection(tuple(b),str(names[int(c)]),float(s),source) for b,s,c in zip(boxes,scores,classes))
         self.model_times = ((source,(time.perf_counter()-start)*1000),)
         return detections
 
@@ -184,8 +199,8 @@ class FusionBackend:
 
 
 def build_backend(config):
-    if config.model == CUSTOM_PT and config.category != CUSTOM_PROFILE:
-        raise ValueError('trained.pt supports the People + vehicles profile only.')
+    if config.model in (CUSTOM_PT,OIV7_MODEL) and config.category != CUSTOM_PROFILE:
+        raise ValueError('Select People + vehicles for the local checkpoint.')
     return FusionBackend(config) if config.category == FUSION_PROFILE else YoloBackend(config)
 
 

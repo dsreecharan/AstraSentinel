@@ -10,6 +10,7 @@ from integrated_server import Server, listening, local_ips
 from integrated_detection import Detector, Settings, counts, ROAD_CLASSES
 from perception_profiles import PROFILE_OPTIONS, WORLD_PROFILE, FUSION_PROFILE, WORLD_MODEL, model_for_profile
 from custom_pt import CUSTOM_PT, CUSTOM_PROFILE
+from open_images_pt import OIV7_MODEL
 from inline_observations import frame_text, session_text
 from session_counter import SessionCounter
 from session_reporting import ReportRecorder
@@ -116,7 +117,7 @@ class Console:
         self.section(right,'05  /  AI PERCEPTION')
         self.model=tk.StringVar(value='yolo11s.pt'); self.device=tk.StringVar(value='CUDA GPU'); self.category=tk.StringVar(value='People + vehicles')
         self.imgsz=tk.StringVar(value='960'); self.conf=tk.StringVar(value='0.30'); self.fps=tk.StringVar(value='30'); self.precision=tk.StringVar(value='FP32')
-        self.fields=[self.combo(right,'MODEL',self.model,['yolo11n.pt','yolo11s.pt','yolo11m.pt','yolo11l.pt','yolo11x.pt','yolov8n.pt',CUSTOM_PT]),self.combo(right,'COMPUTE',self.device,['CUDA GPU','Auto','CPU']),self.combo(right,'CLASSES',self.category,PROFILE_OPTIONS)]
+        self.fields=[self.combo(right,'MODEL',self.model,['yolo11n.pt','yolo11s.pt','yolo11m.pt','yolo11l.pt','yolo11x.pt','yolov8n.pt',CUSTOM_PT,OIV7_MODEL]),self.combo(right,'COMPUTE',self.device,['CUDA GPU','Auto','CPU']),self.combo(right,'CLASSES',self.category,PROFILE_OPTIONS)]
         self.fields[0].bind('<<ComboboxSelected>>',self.on_model_selected)
         self.category.trace_add('write', self.sync_profile)
         self.plate_mode=tk.StringVar(value='Off')
@@ -228,7 +229,7 @@ class Console:
         self.stop_florence(); self.stop_target()
         self.detector.stop(); self.feed.stop()
     def on_model_selected(self,event=None):
-        if self.model.get()==CUSTOM_PT:
+        if self.model.get() in (CUSTOM_PT,OIV7_MODEL):
             self.category.set(CUSTOM_PROFILE)
             self.imgsz.set('640'); self.fps.set('10'); self.precision.set('FP32')
     def sync_profile(self,*_):
@@ -238,7 +239,7 @@ class Console:
         elif self.category.get()==FUSION_PROFILE:
             self.imgsz.set('960'); self.fps.set('15'); self.precision.set('FP32')
     def start_ai(self):
-        if self.model.get()==CUSTOM_PT and not messagebox.askyesno('Trusted checkpoint only','PyTorch .pt checkpoints can execute code when loaded. Continue only if you trust the source of trained.pt. This model must contain general people/vehicle classes only.',parent=self.root): return
+        if self.model.get() in (CUSTOM_PT,OIV7_MODEL) and not messagebox.askyesno('Trusted checkpoint only',f'PyTorch .pt checkpoints can execute code when loaded. Continue only if you trust the source of {self.model.get()}. Only general people/vehicle categories are enabled.',parent=self.root): return
         if self.precision.get()=='FP16' and self.device.get()=='CPU': messagebox.showwarning('Precision','FP16 requires CUDA. Select FP32 for CPU.'); return
         self.view.set('AI overlay'); self.last_ai_error=None
         self.detector.start(Settings(self.model.get(),self.device.get(),float(self.conf.get()),int(self.imgsz.get()),int(self.fps.get()),self.category.get(),self.precision.get()=='FP16'))
@@ -324,7 +325,7 @@ class Console:
         self.connect_btn.config(state='disabled' if reader else 'normal'); self.disconnect_btn.config(state='normal' if reader else 'disabled')
         self.ai_start.config(state='disabled' if active else 'normal'); self.ai_stop.config(state='normal' if active else 'disabled')
         for i,field in enumerate(self.fields):
-            field.config(state='disabled' if active or (i==0 and self.category.get()==WORLD_PROFILE) or (i==2 and self.model.get()==CUSTOM_PT) else 'readonly')
+            field.config(state='disabled' if active or (i==0 and self.category.get()==WORLD_PROFILE) or (i==2 and self.model.get() in (CUSTOM_PT,OIV7_MODEL)) else 'readonly')
         self.badge.config(text='LIVE' if live else status.upper(),fg=ACCENT if live else WARN)
         self.ai_status.config(text=ai,fg=WARN if ai.startswith('Error') else ACCENT); self.ai_device.config(text='Device: '+dev)
         if ai.startswith('Error') and self.last_ai_error!=ai: self.last_ai_error=ai; self.server.log('AI '+ai)
