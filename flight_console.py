@@ -9,6 +9,7 @@ from integrated_feed import Feed, WIDTH, HEIGHT, URL, DIAGNOSTIC_FILE
 from integrated_server import Server, listening, local_ips
 from integrated_detection import Detector, Settings, counts, ROAD_CLASSES
 from perception_profiles import PROFILE_OPTIONS, WORLD_PROFILE, FUSION_PROFILE, WORLD_MODEL, model_for_profile
+from custom_vehicle_onnx import CUSTOM_MODEL
 from inline_observations import frame_text, session_text
 from session_counter import SessionCounter
 from session_reporting import ReportRecorder
@@ -115,8 +116,9 @@ class Console:
         self.section(right,'05  /  AI PERCEPTION')
         self.model=tk.StringVar(value='yolo11s.pt'); self.device=tk.StringVar(value='CUDA GPU'); self.category=tk.StringVar(value='People + vehicles')
         self.imgsz=tk.StringVar(value='960'); self.conf=tk.StringVar(value='0.30'); self.fps=tk.StringVar(value='30'); self.precision=tk.StringVar(value='FP32')
-        self.fields=[self.combo(right,'MODEL',self.model,['yolo11n.pt','yolo11s.pt','yolo11m.pt','yolo11l.pt','yolo11x.pt','yolov8n.pt']),self.combo(right,'COMPUTE',self.device,['CUDA GPU','Auto','CPU']),self.combo(right,'CLASSES',self.category,PROFILE_OPTIONS)]
+        self.fields=[self.combo(right,'MODEL',self.model,['yolo11n.pt','yolo11s.pt','yolo11m.pt','yolo11l.pt','yolo11x.pt','yolov8n.pt',CUSTOM_MODEL]),self.combo(right,'COMPUTE',self.device,['CUDA GPU','Auto','CPU']),self.combo(right,'CLASSES',self.category,PROFILE_OPTIONS)]
         self.category.trace_add('write', self.sync_profile)
+        self.fields[0].bind('<<ComboboxSelected>>',self.on_model_selected)
         self.plate_mode=tk.StringVar(value='Off')
         self.plate_mode_box=self.combo(right,'LIVE TEST TARGET',self.plate_mode,['Off','Fictional marker test'])
         self.plate_mode_box.bind('<<ComboboxSelected>>',lambda _:self.change_target_mode())
@@ -225,6 +227,9 @@ class Console:
         self.finish_archive(time.monotonic(),'Disconnected by operator')
         self.stop_florence(); self.stop_target()
         self.detector.stop(); self.feed.stop()
+    def on_model_selected(self,event=None):
+        if self.model.get()==CUSTOM_MODEL:
+            self.category.set('People + vehicles'); self.device.set('CPU'); self.precision.set('FP32'); self.fps.set('5')
     def sync_profile(self,*_):
         self.model.set(model_for_profile(self.model.get(), self.category.get()))
         if self.category.get()==WORLD_PROFILE:
