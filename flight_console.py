@@ -17,7 +17,6 @@ from recording_status import recording_note
 from florence_overlay import ContextWorker, visible as florence_visible, render_sample
 from preview_layout import fit_video_size, use_combined_sample, split_recording_note
 from time_watermark import preview_lines
-from vehicle_privacy import MASK_VIEW, mask_vehicles, supports_vehicle_masks, sample_is_current
 
 BG='#101720'; PANEL='#1a2532'; LINE='#344456'; FG='#e9eff6'; MUTED='#a0afbf'; ACCENT='#59d7b0'; WARN='#ffc582'
 
@@ -40,7 +39,6 @@ class Console:
         self.last_logs=None; self.last_table=None; self.last_log_time=0; self.last_ai_error=None
         self.context_worker=self.context_worker_factory(self.feed,self.detector)
         self.combined_key=None; self.combined_image=None
-        self.mask_key=None; self.mask_image=None
         self.session=SessionCounter()
         self.recorder=self.recorder_factory()
         self.archive=None
@@ -91,7 +89,7 @@ class Console:
         self.label(left,'Monitoring only.\nPilot with RC / DJI GO 4.',9).pack(side='bottom',anchor='w',padx=12,pady=10)
         top=tk.Frame(center,bg=PANEL); top.pack(fill='x')
         self.view=tk.StringVar(value='AI overlay')
-        for choice in ('Raw video','AI overlay','Combined sample',MASK_VIEW):
+        for choice in ('Raw video','AI overlay','Combined sample'):
             tk.Radiobutton(top,text=choice,value=choice,variable=self.view,command=self.change_view,bg=PANEL,fg=FG,selectcolor=LINE,activebackground=PANEL,activeforeground=FG,indicatoron=False,bd=0,padx=12,pady=8).pack(side='left',padx=3,pady=4)
         self.view_note=self.label(top,'WAITING',9,ACCENT,True); self.view_note.pack(side='right',padx=10)
         self.canvas=tk.Canvas(center,bg='#090e15',highlightthickness=0,width=1,height=1); self.canvas.pack(fill='both',expand=True)
@@ -221,9 +219,6 @@ class Console:
     def save(self):
         item=self.displayed
         if item is None: return
-        if self.view.get()==MASK_VIEW:
-            if item[0][0]!='vehicle_masks': return
-            if not messagebox.askyesno('Experimental masks', 'Some vehicles may be missed. This snapshot is not guaranteed anonymous. Save anyway?',parent=self.root): return
         img=item[1]; path=filedialog.asksaveasfilename(defaultextension='.png',filetypes=[('PNG','*.png')],initialfile=time.strftime('flight_%Y%m%d_%H%M%S.png'))
         if path:
             try: img.save(path); self.server.log('Snapshot saved: '+path)
@@ -324,26 +319,12 @@ class Console:
             note+=f'\n{len(fsample.boxes)} candidate masks | {fsample.ms:.0f} ms'
         if self.florence_note.cget('text')!=note:
             self.florence_note.configure(text=note)
-        # Keep a combined sample on its original frame and return promptly to the live view.
-        sample_current=fvalid and sample_is_current(fsample.primary.received,now)
+        # Keep the exact-frame sample, but do not hold it beyond one second.
+        sample_current=fvalid and 0<=now-fsample.primary.received<=1.0
         if not sample_current or self.view.get()!='Combined sample':
             self.combined_key=None; self.combined_image=None
         combined=use_combined_sample(self.view.get(),sample_current)
-        masked=self.view.get()==MASK_VIEW
-        if not masked:
-            self.mask_key=None; self.mask_image=None
-        if masked:
-            # Never fall back to a raw frame in this view when AI is stale or disabled.
-            item=None
-            if valid and ai=='Detecting' and supports_vehicle_masks(self.category.get()):
-                mask_key=(result.attempt,result.sequence)
-                if self.mask_key!=mask_key:
-                    self.mask_image=mask_vehicles(result.image,result.detections)
-                    self.mask_key=mask_key
-                item=(('vehicle_masks',*mask_key),self.mask_image,result.received,result)
-            else:
-                self.mask_key=None; self.mask_image=None
-        elif combined:
+        if combined:
             primary=fsample.primary
             sample_key=(primary.attempt,primary.sequence,primary.received)
             if self.combined_key!=sample_key:
@@ -358,7 +339,7 @@ class Console:
         self.displayed=item
         target=self.full_canvas if self.full_canvas is not None else self.canvas
         size=(max(1,target.winfo_width()),max(1,target.winfo_height()))
-        key=(str(target),item[0] if item else ('empty',self.view.get()),size)
+        key=(str(target),item[0] if item else 'empty',size)
         if key!=self.render_key:
             target.delete('all'); self.photo=None; self.watermark_key=None
             if item:
@@ -366,13 +347,9 @@ class Console:
                 dimensions=fit_video_size(source.size,size)
                 img=source if source.size==dimensions else source.resize(dimensions,Image.Resampling.BILINEAR)
                 self.photo=ImageTk.PhotoImage(img); target.create_image(size[0]//2,size[1]//2,image=self.photo)
-                if masked:
-                    target.create_text(12,12,anchor='nw',text='EXPERIMENTAL MASKS — MISSES POSSIBLE',fill='#ffc582',font=('Segoe UI',11,'bold'))
-                elif self.full_canvas is not None and combined:
+                if self.full_canvas is not None and combined:
                     target.create_text(12,12,anchor='nw',text='COMBINED SAMPLE',fill='#c084fc',font=('Segoe UI',12,'bold'))
-            else:
-                empty_text=('MASK PREVIEW PAUSED\nStart fresh AI with a vehicle-enabled profile.' if masked else 'NO FRESH VIDEO\nConnect DJI GO 4 to the local RTMP server')
-                target.create_text(size[0]//2,size[1]//2,text=empty_text,fill=MUTED,font=('Segoe UI',13),justify='center',width=max(100,size[0]-35))
+            else: target.create_text(size[0]//2,size[1]//2,text='NO FRESH VIDEO\nConnect DJI GO 4 to the local RTMP server',fill=MUTED,font=('Segoe UI',13),justify='center',width=max(100,size[0]-35))
             self.render_key=key
         self.draw_watermark(target,size,item)
         layout_width=max(1,self.canvas.winfo_width())
@@ -386,9 +363,8 @@ class Console:
             wrap=max(180,layout_width-20)
             if widget.cget('text')!=text or int(widget.cget('wraplength'))!=wrap:
                 widget.configure(text=text,wraplength=wrap)
-        self.view_note.config(text=('MASK PREVIEW' if item else 'MASK PAUSED') if masked else 'COMBINED SAMPLE' if combined else 'AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg=WARN if masked else '#c084fc' if combined else ACCENT)
-        view_detail=('  |  Experimental: detected vehicles masked, misses possible' if masked else '  |  AI pending — showing raw feed' if live and self.view.get()!='Raw video' and not valid and not combined else '')
-        self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+view_detail,wraplength=max(200,layout_width))
+        self.view_note.config(text='COMBINED SAMPLE' if combined else 'AI FRAME' if shown_result else 'RAW VIDEO' if item else 'NO VIDEO',fg='#c084fc' if combined else ACCENT)
+        self.detail.config(text=f'{detail}  |  Reader attempt {attempt}'+('  |  AI pending — showing raw feed' if live and self.view.get()!='Raw video' and not valid and not combined else ''),wraplength=max(200,layout_width))
         values={'DECODE FPS':f'{decode:.1f}' if live else '—','AI FPS':f'{result.rate:.1f}' if valid else '—','AI WORK ms':f'{result.elapsed_ms:.1f}' if valid else '—','LOCAL AGE':f'{(now-item[2])*1000:.0f} ms' if item else '—','OBJECTS':str(len(shown_result.detections)) if shown_result else '—'}
         for k,v in values.items(): self.metrics[k].config(text=v)
         # Counts always correspond to displayed annotated frame, not a newer raw frame.
