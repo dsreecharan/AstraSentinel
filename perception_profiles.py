@@ -1,5 +1,6 @@
 """Operational detection profiles. Labels are observations, not incident verdicts."""
 BASE_ROAD = frozenset(('person', 'bicycle', 'car', 'motorcycle', 'bus', 'truck', 'train', 'boat', 'airplane'))
+PLATES = frozenset(('vehicle registration plate', 'license_plate'))
 INFRASTRUCTURE = frozenset(('traffic light', 'stop sign', 'fire hydrant', 'parking meter', 'bench'))
 PERSONAL = frozenset(('backpack', 'handbag', 'suitcase', 'umbrella', 'bottle', 'cell phone'))
 ANIMALS = frozenset(('dog', 'cow', 'horse', 'cat', 'sheep', 'bird'))
@@ -11,7 +12,7 @@ WORLD_PROMPTS = ('person', 'car', 'motorcycle', 'bus', 'truck', 'bicycle',
                  'auto rickshaw', 'van', 'ambulance', 'fire engine',
                  'traffic cone', 'road barricade', 'traffic light', 'stop sign',
                  'road debris', 'fallen tree', 'fire', 'smoke', 'flooded road')
-ROAD_CLASSES = BASE_ROAD | frozenset(('auto rickshaw', 'van', 'ambulance', 'fire engine'))
+ROAD_CLASSES = BASE_ROAD | frozenset(('auto rickshaw', 'van', 'ambulance', 'fire engine')) | PLATES
 PROFILES = {
     'People + vehicles': BASE_ROAD,
     'People only': frozenset(('person',)),

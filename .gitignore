@@ -24,3 +24,6 @@ cleanup_legacy.py
 
 .venv-vlm/
 *.safetensors
+/.venv-ocr/
+/archive/
+/florence_test_images/
