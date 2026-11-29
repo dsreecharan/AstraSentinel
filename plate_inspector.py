@@ -6,6 +6,7 @@ from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageDraw, ImageTk
 from plate_demo import locate, ocr
 from plate_inspection import load_still, synthetic_scene, normalize_candidates, assess
+from fictional_ocr_demo import compare_fixture
 
 BG='#101720'
 PANEL='#1a2532'
@@ -68,6 +69,7 @@ class Inspector:
         action=tk.Frame(right,bg=PANEL)
         action.pack(fill='x',padx=5)
         self.ocr_btn=self.button(action,'Read selected crop (OCR)',self.recognize)
+        self.compare_btn=self.button(action,'Compare fictional OCR',self.compare)
         self.ocr_text=self.label(right,'No OCR result',12,ACCENT)
         self.ocr_text.config(wraplength=360)
         self.ocr_text.pack(fill='x',padx=10,pady=10)
@@ -98,6 +100,7 @@ class Inspector:
         if self.image is not None and 0 <= idx < len(self.candidates):
             eligible=assess(self.image,self.candidates[idx][0]).eligible
         self.ocr_btn.config(state='normal' if eligible and not self.busy else 'disabled')
+        self.compare_btn.config(state='normal' if self.synthetic and self.authorized and not self.busy else 'disabled')
 
     def clear(self):
         self.image=None
@@ -217,6 +220,14 @@ class Inspector:
         crop=self.image.crop(box)
         self.run_job('OCR',lambda:ocr(crop))
 
+    def compare(self):
+        if not self.synthetic or not self.authorized or self.busy:
+            return
+        # Worker regenerates its own fixed fictional fixture; no user pixels are sent.
+        self.fixture()
+        cpu=self.device.get()=='CPU'
+        self.run_job('Fictional comparison',lambda:compare_fixture(cpu))
+
     def poll(self):
         if self.closed:
             return
@@ -231,6 +242,9 @@ class Inspector:
         elif kind=='Localization':
             self.set_candidates(value)
             self.status.config(text=f'Experimental localization: {len(self.candidates)} candidate(s). Review manually.')
+        elif kind=='Fictional comparison':
+            self.ocr_text.config(text=value)
+            self.status.config(text='Built-in fictional fixture comparison complete. Known crop, not automatic localization.')
         else:
             text,score=value
             self.ocr_text.config(text='Unreadable / low confidence' if text is None else f'Unverified OCR: {text}\nMinimum word score: {score:.1f}/100')
