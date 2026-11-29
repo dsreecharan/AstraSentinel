@@ -27,3 +27,7 @@ cleanup_legacy.py
 /.venv-ocr/
 /archive/
 /florence_test_images/
+
+/tools/COLMAP/
+/tools/colmap-cuda.zip
+/recordings/geospatial/
