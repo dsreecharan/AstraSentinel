@@ -1,7 +1,7 @@
 """Optional YOLO inference on the existing Flight Monitor latest-frame feed.
 No second RTMP connection, no identity recognition, no recording.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from collections import Counter
 import threading
 import time
@@ -11,7 +11,8 @@ from PIL import Image, ImageDraw, ImageFont
 from integrated_feed import WIDTH, HEIGHT
 
 ROOT = Path(__file__).resolve().parent
-ROAD_CLASSES = {'person', 'bicycle', 'car', 'motorcycle', 'bus', 'truck', 'train', 'boat', 'airplane'}
+from perception_profiles import ROAD_CLASSES, WORLD_PROFILE, FUSION_PROFILE, WORLD_MODEL, WORLD_PROMPTS, class_ids, model_for_profile, fps_for_profile
+from perception_fusion import Cadence, fuse
 
 @dataclass(frozen=True)
 class Settings:
@@ -28,6 +29,7 @@ class Detection:
     box: tuple
     label: str
     confidence: float
+    source: str = ''
 
 @dataclass(frozen=True)
 class Result:
@@ -38,6 +40,8 @@ class Result:
     detections: tuple
     elapsed_ms: float
     rate: float
+    model_times: tuple = ()
+    secondary_state: str = ''
 
 
 def annotate(frame, detections):
@@ -52,9 +56,9 @@ def annotate(frame, detections):
         x1,y1,x2,y2 = (round(v) for v in d.box)
         x1,x2 = max(0,min(WIDTH-1,x1)),max(0,min(WIDTH-1,x2))
         y1,y2 = max(0,min(HEIGHT-1,y1)),max(0,min(HEIGHT-1,y2))
-        color = '#54e6a6' if d.label == 'person' else '#65baff' if d.label in ROAD_CLASSES else '#f4bc71'
+        color = '#54e6a6' if d.label == 'person' else '#65baff' if d.label in ROAD_CLASSES else '#ff826e' if d.label in ('fire','smoke','road debris','fallen tree','flooded road') else '#f4bc71'
         draw.rectangle((x1,y1,x2,y2), outline=color, width=3)
-        label = f'{d.label} {d.confidence:.0%}'
+        label = f'{d.label} {d.confidence:.0%}' + (f' [{d.source}]' if d.source else '')
         left,top,right,bottom = draw.textbbox((0,0),label,font=font)
         tw,th = right-left+10,bottom-top+8
         lx = min(x1,max(0,WIDTH-tw)); ly = max(0,y1-th)
@@ -68,20 +72,27 @@ class YoloBackend:
         import torch
         from ultralytics import YOLO
         self.cfg = config
+        self.model_times = ()
+        self.secondary_state = ''
         cuda = torch.cuda.is_available()
         if config.device == 'CUDA GPU' and not cuda:
             raise RuntimeError('CUDA unavailable in this Python environment. Check NVIDIA driver and CUDA-enabled PyTorch, or select CPU.')
         self.device = 0 if cuda and config.device != 'CPU' else 'cpu'
         self.description = ('CUDA: '+torch.cuda.get_device_name(0)) if self.device == 0 else 'CPU (no CUDA acceleration)'
         # Only official model names exposed in the UI. Local weights are preferred.
-        local = ROOT / config.model
-        self.model = YOLO(str(local) if local.is_file() else config.model)
-        names = self.model.names
-        names = names if isinstance(names,dict) else dict(enumerate(names))
-        wanted = {'person'} if config.category == 'People only' else ROAD_CLASSES
-        self.classes = None if config.category == 'All COCO objects' else [int(i) for i,n in names.items() if n in wanted]
-        if self.classes == []:
-            raise RuntimeError('Model does not contain requested classes.')
+        model_name = model_for_profile(config.model, config.category)
+        local = ROOT / model_name
+        source = str(local) if local.is_file() else model_name
+        self.experimental = config.category == WORLD_PROFILE
+        if self.experimental:
+            from ultralytics import YOLOWorld
+            self.model = YOLOWorld(source)
+            self.model.set_classes(list(WORLD_PROMPTS))
+            self.classes = None
+        else:
+            self.model = YOLO(source)
+            self.classes = class_ids(self.model.names, config.category)
+        self.description += ' | Experimental World' if self.experimental else ''
 
     def predict(self, frame):
         import numpy as np
@@ -92,20 +103,72 @@ class YoloBackend:
                       conf=self.cfg.confidence, iou=0.5, max_det=100, verbose=False,
                       save=False, classes=self.classes, half=self.cfg.half and self.device == 0)
         # FP32 baseline; optional FP16 is explicit and CUDA-only.
+        start = time.perf_counter()
         r = self.model.predict(**kwargs)[0]
         actual = str(self.model.predictor.device)
         if self.device == 0 and not actual.startswith('cuda'):
             raise RuntimeError(f'Requested CUDA but active predictor is {actual}')
-        self.description = f'{actual} | {"FP16" if self.cfg.half and self.device == 0 else "FP32"}'
-        if r.boxes is None: return ()
+        self.description = f'{actual} | {"FP16" if self.cfg.half and self.device == 0 else "FP32"}' + (' | Experimental World' if self.experimental else '')
+        source = 'World' if self.experimental else 'COCO'
+        if r.boxes is None:
+            self.model_times = ((source,(time.perf_counter()-start)*1000),)
+            return ()
         boxes = r.boxes.xyxy.detach().cpu().tolist()
         scores = r.boxes.conf.detach().cpu().tolist()
         classes = r.boxes.cls.detach().cpu().tolist()
-        return tuple(Detection(tuple(b),str(r.names[int(c)]),float(s)) for b,s,c in zip(boxes,scores,classes))
+        detections = tuple(Detection(tuple(b),str(r.names[int(c)]),float(s),source) for b,s,c in zip(boxes,scores,classes))
+        self.model_times = ((source,(time.perf_counter()-start)*1000),)
+        return detections
+
+
+class FusionBackend:
+    """Both models run serially in the existing inference worker.
+
+    Secondary detections only appear on frames on which World actually ran.
+    Failures in the secondary model preserve primary output and are visible.
+    """
+    def __init__(self, config, factory=YoloBackend, clock=time.monotonic):
+        self.primary = factory(replace(config, category='Public safety objects'))
+        self.secondary = None
+        self.clock = clock
+        self.cadence = Cadence(min(5, max(1, config.max_fps)))
+        self.secondary_error = ''
+        self.model_times = ()
+        self.secondary_state = ''
+        try:
+            self.secondary = factory(replace(config, model=WORLD_MODEL,
+                category=WORLD_PROFILE, half=False, imgsz=min(config.imgsz, 960)))
+        except Exception as exc:
+            self.secondary_error = f'{type(exc).__name__}: {exc}'
+        self.description = self.primary.description + ' | Combined'
+
+    def predict(self, frame):
+        primary = tuple(self.primary.predict(frame))
+        self.model_times = tuple(getattr(self.primary, 'model_times', ()))
+        secondary = ()
+        if self.secondary_error:
+            self.secondary_state = 'World unavailable: ' + self.secondary_error
+        elif self.cadence.due(self.clock()):
+            try:
+                secondary = tuple(self.secondary.predict(frame))
+                self.model_times += tuple(getattr(self.secondary, 'model_times', ()))
+                self.secondary_state = 'World ran on this frame'
+            except Exception as exc:
+                self.secondary_error = f'{type(exc).__name__}: {exc}'
+                self.secondary = None
+                self.secondary_state = 'World unavailable: ' + self.secondary_error
+        else:
+            self.secondary_state = 'World not scheduled on this frame'
+        self.description = self.primary.description + ' | Combined' + (' (COCO only)' if self.secondary_error else '')
+        return fuse(primary, secondary)
+
+
+def build_backend(config):
+    return FusionBackend(config) if config.category == FUSION_PROFILE else YoloBackend(config)
 
 
 class Detector:
-    def __init__(self, feed, backend_factory=YoloBackend):
+    def __init__(self, feed, backend_factory=build_backend):
         self.feed=feed; self.backend_factory=backend_factory
         self.lock=threading.Lock(); self.stop_event=threading.Event()
         self.thread=None; self.result=None; self.status='Idle'; self.device='—'
@@ -141,8 +204,8 @@ class Detector:
                     self._set('Waiting for fresh live video',clear=True)
                     self.stop_event.wait(.08); continue
                 if frame.sequence==last or now<next_run:
-                    self.stop_event.wait(.015); continue
-                last=frame.sequence; next_run=now+1/max(1,config.max_fps)
+                    self.stop_event.wait(min(.005, max(.001, next_run-now)) if now<next_run else .005); continue
+                last=frame.sequence; next_run=now+1/max(1,fps_for_profile(config.max_fps, config.category))
                 started=time.perf_counter()
                 detections=tuple(backend.predict(frame))
                 image=annotate(frame,detections)
@@ -157,7 +220,8 @@ class Detector:
                 if current[0]!='Live' or current[2] is None or current[4]!=attempt or done-frame.received>2:
                     self._set('Waiting for fresh video / inference too slow',clear=True); continue
                 with self.lock:
-                    self.result=Result(frame.sequence,attempt,frame.received,image,detections,elapsed,rate)
+                    self.result=Result(frame.sequence,attempt,frame.received,image,detections,elapsed,rate,
+                                       tuple(getattr(backend,'model_times',())),getattr(backend,'secondary_state',''))
                     self.status='Detecting'
                     self.device=backend.description
         except Exception as exc:
